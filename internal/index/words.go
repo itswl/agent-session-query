@@ -6,12 +6,22 @@ import (
 	"unicode/utf8"
 )
 
-// The words table tokenises on anything that is not a letter or a digit, which is right
-// for prose, code and paths alike: session_query, session-query and "session query" are
-// the same two words. It is wrong for the scripts that write no spaces — a run of Han
-// characters would be one token, findable only whole. So each such character is set
-// apart as a word of its own, on the way in and in a query alike, and a query for 数据库
-// becomes the phrase "数 据 库": an exact substring match, at no cost in index size.
+// The words table tokenises on anything that is not a letter, a digit or a combining
+// mark, which is right for prose, code and paths alike: session_query, session-query and
+// "session query" are the same two words. It is wrong for the scripts that write no
+// spaces — a run of Han characters would be one token, findable only whole. So each such
+// character is set apart as a word of its own, on the way in and in a query alike, and a
+// query for 数据库 becomes the phrase "数 据 库": an exact substring match, at no cost in
+// index size.
+//
+// A combining mark goes on to the character before it and never begins a word. In
+// Devanagari, Bengali, Tamil and the rest of that family the vowel signs are marks, and
+// read as separators they cut every word into its consonants: किताब was three, and कम
+// (few) and काम (work) were the same two. The table tokenises with the marks among its
+// characters (schema.go), as this does. A mark that no letter or digit stands before begins
+// no word, and is left out on the way in (segment): the table would make it a word of its
+// own. The marks of a script written without spaces are characters of it, and are set
+// apart as its letters are.
 //
 // English words are found in any of their forms. Beside the words of each column the table
 // holds the stems of those that have one other than themselves (see stemsOf), and a word
@@ -28,7 +38,8 @@ func spaced(r rune) bool {
 	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
 }
 
-// segment sets every character of a spaceless script apart. Text with none comes back as
+// segment is text as the words table takes it: every character of a spaceless script set
+// apart, and a combining mark that begins no word left out. Text with neither comes back as
 // it was, without a copy.
 func segment(s string) string {
 	i := 0
@@ -38,7 +49,7 @@ func segment(s string) string {
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])
-		if spaced(r) {
+		if alone(s, i, r) {
 			break
 		}
 		i += size
@@ -49,21 +60,52 @@ func segment(s string) string {
 	var b strings.Builder
 	b.Grow(len(s) + len(s)/2)
 	b.WriteString(s[:i])
-	for _, r := range s[i:] {
-		if spaced(r) {
+	for i < len(s) {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case spaced(r):
 			b.WriteByte(' ')
 			b.WriteRune(r)
 			b.WriteByte(' ')
-		} else {
+		case alone(s, i, r):
+			// a mark that begins no word: left out
+		default:
 			b.WriteRune(r)
 		}
+		i += size
 	}
 	return b.String()
 }
 
+// alone reports whether the character r at s[i] is not read on with the text around it, as
+// the words table takes it: a character of a spaceless script, which stands as a word of
+// its own; or a combining mark that begins no word — no letter or digit stands before it,
+// apart from other marks — which is left out. The table counts a mark among its
+// characters, and would make such a one a word of its own, where eachToken reads it as
+// nothing.
+func alone(s string, i int, r rune) bool {
+	if spaced(r) {
+		return true
+	}
+	if !unicode.Is(unicode.M, r) {
+		return false
+	}
+	for j := i; j > 0; {
+		p, size := utf8.DecodeLastRuneInString(s[:j])
+		if spaced(p) {
+			return true
+		}
+		if !unicode.Is(unicode.M, p) {
+			return !unicode.IsLetter(p) && !unicode.IsDigit(p)
+		}
+		j -= size
+	}
+	return true
+}
+
 // eachToken calls fn with where each word of text starts and ends, the way the words table
-// splits it: runs of letters and digits, and each character of a spaceless script alone.
-// It stops when fn returns false.
+// splits it: runs of letters, digits and combining marks, and each character of a spaceless
+// script alone. It stops when fn returns false.
 func eachToken(s string, fn func(start, end int) bool) {
 	start := -1
 	for i := 0; i < len(s); {
@@ -98,6 +140,8 @@ func eachToken(s string, fn func(start, end int) bool) {
 			if start < 0 {
 				start = i
 			}
+		case unicode.Is(unicode.M, r):
+			// On to the word before it (see the package's note above), and no word of its own
 		default:
 			if start >= 0 {
 				if !fn(start, i) {
@@ -374,9 +418,10 @@ func (t Term) prefix(toks []string) bool {
 }
 
 // wordRune reports whether a rune is part of a word as the words table splits text, beside
-// others: a letter or a digit, of a script that writes spaces between words.
+// others: a letter, a digit or a combining mark, of a script that writes spaces between
+// words.
 func wordRune(r rune) bool {
-	return (unicode.IsLetter(r) || unicode.IsDigit(r)) && !spaced(r)
+	return (unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.Is(unicode.M, r)) && !spaced(r)
 }
 
 // lastRune is the last character of s; utf8.RuneError when there is none.

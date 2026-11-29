@@ -90,6 +90,11 @@ func TestStemsBesideTheWords(t *testing.T) {
 		{needle{text: "go test", toks: []string{"go", "test"}}, "sed -n 1,80p multipart.go", -1, 0, "", "not a word that only ends a word"},
 		{needle{text: "go test", toks: []string{"go", "test"}}, "cargo test; go: testing", -1, 0, "", "nor the words apart, or the last only begun"},
 		{needle{text: "go tes", toks: []string{"go", "tes"}, prefix: true}, "cargo test; go: testing", 12, 11, "", "… unless it is a prefix"},
+		// A word of a script whose vowel signs are marks: whole, and not where only its
+		// consonants begin alike
+		{needle{text: "कम"}, "कम मिला; काम ठीक", 0, 6, "", "as typed, with its vowel signs"},
+		{needle{text: "काम"}, "कम मिला; काम ठीक", 21, 9, "", "and not where only the consonants begin alike"},
+		{needle{text: "कि", toks: []string{"कि"}, prefix: true}, "किताब खरीदी", 0, 6, "", "a prefix of it"},
 	} {
 		at, size, word := c.needle.find(c.text)
 		if at != c.at || size != c.size || word != c.word {
@@ -108,6 +113,12 @@ func TestSegment(t *testing.T) {
 		"ภาษา":         " ภ  า  ษ  า ",
 		"":             "",
 		"mixed 中 text": "mixed  中  text",
+		// A combining mark stays with the letter or digit it is written after, and one that
+		// begins no word is left out: the table would count it, where eachToken reads nothing
+		"किताब घर में":                          "किताब घर में",
+		"cafe\u0301 au lait":                    "cafe\u0301 au lait",                // an accent after its letter stays with it
+		"\u304b\u3099\u304d \u4e2d\u0301\u6587": " \u304b  \u304d   \u4e2d  \u6587 ", // a mark after a character set apart
+		"\u0301a \u0302b c\u0301":               "a b c\u0301",                       // ... and one at the start of the text
 	} {
 		if got := segment(in); got != want {
 			t.Errorf("segment(%q) = %q, want %q", in, got, want)
@@ -115,6 +126,46 @@ func TestSegment(t *testing.T) {
 	}
 	if got := tokens("Fix-the_flaky.TEST 数据 v2"); !reflect.DeepEqual(got, []string{"fix", "the", "flaky", "test", "数", "据", "v2"}) {
 		t.Errorf("tokens = %q", got)
+	}
+}
+
+// A combining mark goes on to the character before it, and begins no word of its own. The
+// vowel signs of Devanagari, Bengali, Tamil and the rest of that family are marks, and read
+// as separators they cut every word into its consonants: किताब was three words, and कम
+// (few) and काम (work) the same two.
+func TestWordsWithCombiningMarks(t *testing.T) {
+	for in, want := range map[string][]string{
+		"किताब घर में है":           {"किताब", "घर", "में", "है"},
+		"इस फ़ाइल में लॉगिन के बाद": {"इस", "फ़ाइल", "में", "लॉगिन", "के", "बाद"},
+		"क्या है? ठीक!":             {"क्या", "है", "ठीक"},
+		"मैंने किताबें पढ़ीं":       {"मैंने", "किताबें", "पढ़ीं"},
+		"कम काम": {"कम", "काम"},
+		"আমি বাংলাদেশে থাকি":     {"আমি", "বাংলাদেশে", "থাকি"},
+		"தமிழ் நூல்":             {"தமிழ்", "நூல்"},
+		"హైదరాబాద్ ಕನ್ನಡ മലയാളം": {"హైదరాబాద్", "ಕನ್ನಡ", "മലയാളം"},
+		"ਪੰਜਾਬੀ ગુજરાતી ଓଡ଼ିଆ":   {"ਪੰਜਾਬੀ", "ગુજરાતી", "ଓଡ଼ିଆ"},
+		"ދިވޯ ހޭ":      {"ދިވޯ", "ހޭ"}, // Thaana writes its vowels with marks too
+		"אֱלֹהִים טוב": {"אֱלֹהִים", "טוב"},
+		"cafe\u0301":   {"cafe\u0301"}, // an accent written after its letter
+		// A mark begins no word
+		"\u0301start क,ि ता": {"start", "क", "ता"},
+		"\u0301\u0302":       nil,
+		// The marks of a script written without spaces are characters of it, apart as its letters are
+		"ค้นหา": {"ค", "้", "น", "ห", "า"},
+	} {
+		if got := tokens(in); !reflect.DeepEqual(got, want) {
+			t.Errorf("tokens(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for in, want := range map[string]string{
+		"किताब":          `"किताब"*`,
+		"कम -काम":        `("कम"*) NOT "काम"*`,
+		`"किताब घर" में`: `"किताब घर" AND "में"*`,
+		`"कम"`:           `"कम"`,
+	} {
+		if got := ParseQuery(in).match(); got != want {
+			t.Errorf("match(%q) = %s, want %s", in, got, want)
+		}
 	}
 }
 

@@ -242,6 +242,9 @@ and the next command rebuilds it from the stores.
   for phrases and prefixes, and beside them the Porter stems of the English words among them, so
   that a word finds its other forms. Scripts written without spaces (Han, kana, Hangul, Thai,
   Lao, Khmer, Myanmar) are indexed a character at a time, so a query matches as a substring. A
+combining mark is part of its word, so the scripts whose vowel signs are marks — Devanagari,
+Bengali, Tamil and the rest of that family — are indexed a word at a time, as text in Latin
+letters is. A
   release that keeps these words differently writes them again from what the index holds, at
   its first sync, and an older `asq` sharing the file goes on using it.
 

@@ -242,7 +242,7 @@ CREATE TABLE IF NOT EXISTS words_stale (
 const wordsTable = `CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5 (
   ask, reply, thinking, tool, output, title,
   content = '', contentless_delete = 1,
-  tokenize = "unicode61 remove_diacritics 2"
+  tokenize = "unicode61 remove_diacritics 2 categories 'L* N* Co M*'"
 )`
 
 // wordsVersion numbers what the words table holds, in the meta table under "words": a
@@ -253,7 +253,9 @@ const wordsTable = `CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5 (
 // that two releases sharing an index do not make it anew, each its own way, by turns.
 //
 // 2: the session's title, and the stems of English words.
-const wordsVersion = 2
+// 3: a combining mark is part of its word — the table tokenises with the marks among its
+// characters, so that किताब is a word and not क त ब, and कम is not काम (see eachToken).
+const wordsVersion = 3
 
 // wordsStale names, in words_stale, the turns whose words another asq wrote: a turn it
 // inserted, or the first ask of a session whose title it changed (see titleTurn). One that

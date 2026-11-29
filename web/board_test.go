@@ -13,8 +13,9 @@ import (
 )
 
 // The board lays out what three lists answer, the scope that goes with the reader from view
-// to view is worked out on addresses, and where a menu goes is worked out from boxes: none
-// asks the page for anything, so all three are run here as they are.
+// to view is worked out on addresses, where a menu goes is worked out from boxes, and which
+// of the rail's projects stand behind its button: none asks the page for anything, so all
+// four are run here as they are.
 
 const laidRun = `
 import * as b from './js/board.js';
@@ -106,6 +107,17 @@ put('menu: over its button', d.fit({ left: 165, right: 189, top: 858, bottom: 88
 put('menu: no taller than the room', d.fit(pick, { width: 398, height: 467 }, { ...phone, floor: 567 }));
 // a room narrower than the menu: it is made narrower too
 put('menu: no wider than the room', d.fit(pick, { width: 280, height: 200 }, { ...phone, hi: 248 }));
+
+// ---- the rail's projects: the most recently used outright, the rest behind its button.
+// One said of each, or the list would end at the seven and the button would open nothing.
+const dirs = (n) => Array.from({ length: n }, (_, i) => ({ cwd: '/w/' + i, sessions: i }));
+const words = (each) => each.map((behind) => (behind ? 'behind' : 'listed')).join(' ');
+put('rail: the seven most recent, the rest behind', words(s.behind(dirs(10), '', 7)));
+put('rail: a chosen one from behind is listed', words(s.behind(dirs(10), '/w/9', 7)));
+put('rail: a chosen one among the seven', words(s.behind(dirs(10), '/w/2', 7)));
+put('rail: a chosen one that is no project', words(s.behind(dirs(10), '/w/elsewhere', 7)));
+put('rail: seven leave nothing behind', words(s.behind(dirs(7), '', 7)));
+put('rail: no projects', words(s.behind([], '', 7)));
 console.log(JSON.stringify(out));
 `
 
@@ -198,6 +210,12 @@ func TestTheBoardLaysOutWhatTheListsAnswer(t *testing.T) {
 		"menu: over its button":                            `{"left":8,"up":true,"maxWidth":0,"maxHeight":0}`,
 		"menu: no taller than the room":                    `{"left":8,"up":false,"maxWidth":0,"maxHeight":378}`,
 		"menu: no wider than the room":                     `{"left":8,"up":false,"maxWidth":240,"maxHeight":0}`,
+		"rail: the seven most recent, the rest behind":     `"listed listed listed listed listed listed listed behind behind behind"`,
+		"rail: a chosen one from behind is listed":         `"listed listed listed listed listed listed listed behind behind listed"`,
+		"rail: a chosen one among the seven":               `"listed listed listed listed listed listed listed behind behind behind"`,
+		"rail: a chosen one that is no project":            `"listed listed listed listed listed listed listed behind behind behind"`,
+		"rail: seven leave nothing behind":                 `"listed listed listed listed listed listed listed"`,
+		"rail: no projects":                                `""`,
 	}
 	asked := false
 	for name, want := range want {

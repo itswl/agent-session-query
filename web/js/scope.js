@@ -33,6 +33,15 @@ export function withScope(path, scope) {
   return path + (s ? '?' + s : '');
 }
 
+// The rail lists the most recently used projects outright — count of them — and keeps the
+// rest behind its button: behind says of each, in their order. The chosen one is outright
+// too, wherever it comes, that what narrows the view is on screen.
+export function behind(dirs, chosen, count) {
+  const outright = new Set(dirs.slice(0, count).map((p) => p.cwd));
+  if (chosen) outright.add(chosen);
+  return dirs.map((p) => !outright.has(p.cwd));
+}
+
 // current is the view a route belongs to, or null for one that is no view of its own: a
 // session, read from any of them.
 export const current = (name) => VIEWS.find((v) => v.matches.includes(name)) || null;

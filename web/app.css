@@ -285,7 +285,10 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid var(--line-strong
 .nav-link .n { color: var(--faint); font-size: 12px; font-weight: 400; }
 .rail-projects { display: flex; flex-direction: column; flex: 1; min-height: 0; margin-top: 4px; }
 .nav-projects { overflow-y: auto; min-height: 0; scrollbar-width: thin; }
-.nav-projects.has-more:not(.all) li:nth-child(n + 10) { display: none; }
+.nav-projects:not(.all) li.extra { display: none; }
+/* With more beyond what it shows — the rest listed, or a low window — the list fades at its
+   foot, as anything clamped does: the system's own bar appears only while it scrolls */
+.nav-projects.below { mask-image: linear-gradient(#000 calc(100% - 14px), transparent); }
 .nav-more { margin: 2px 8px; padding: 4px 0; background: none; border: 0; color: var(--accent); font-size: 12.5px; text-align: left; }
 .rail-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .rail-tools { display: flex; gap: 2px; }

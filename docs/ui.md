@@ -15,9 +15,13 @@ be had from the API too.
 ## The shell
 
 On a desk, a rail stands at the left: the search, **Now**, the four reports, and the projects
-sessions ran in — the seven most recently used, with the rest behind *N more*. Chosen there, a
-project narrows the view on screen; from a session, it opens that project's list. At the
-rail's foot are the status, the help, the theme, and, where the server was started with a
+sessions ran in — the seven most recently used, with the rest behind *N more*. *N more* lists
+them all. The list takes the room the rail has, fading at its foot while it has more beyond;
+where that is not enough for the first of them, it is scrolled to there; *Fewer* leaves the
+seven again. Chosen there, a project narrows
+the view on screen. One chosen elsewhere is listed with the seven all the same — and first of
+them, where it comes from behind *N more*. From a session, it opens that project's list. At
+the rail's foot are the status, the help, the theme, and, where the server was started with a
 token, the way to sign out.
 
 On a phone there is a bar — the name, the status, the search, and ⋯ for the theme, the help
@@ -460,7 +464,9 @@ By hand, and that is a decision rather than an economy.
   written the theme and times and nothing else. `web/board_test.go` checks that every width the
   scripts ask of the window is one the style lays out by, since a board that folds where nothing
   opens it is a blank lane, and runs, as they are in node, the placing of what asks nothing of
-  the page: where a menu goes so that it stays on screen.
+  the page: where a menu goes so that it stays on screen, and which of the rail's projects stand
+  behind *N more* — said of every one, since the button opens nothing if the list ends before
+  they do.
 
 The stream that keeps it live carries no content — only which sessions changed — and the page
 asks for what it is showing. So a missed event costs a stale row until the next one, never a

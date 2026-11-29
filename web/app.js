@@ -7,7 +7,7 @@ import * as router from './js/router.js';
 import * as live from './js/live.js';
 import * as f from './js/format.js';
 import * as projects from './js/projects.js';
-import { VIEWS, FOLLOW, scopeOf, withScope, listQuery } from './js/scope.js';
+import { VIEWS, FOLLOW, scopeOf, withScope, listQuery, behind } from './js/scope.js';
 import * as sessions from './js/views/sessions.js';
 import * as session from './js/views/session.js';
 import * as usage from './js/views/usage.js';
@@ -45,6 +45,9 @@ let ctrl = null;
 let locked = false;
 let seenHealth = null;
 let projectDirs = [];
+let projectRows = []; // what the rail's rows hold, in their order: null is every project's row
+let projectFirst; // the project drawn first of the rail's rows, as they were last drawn (fromBehind())
+let projectBehind = 0; // the projects behind the rail's button: what "N more" says
 const themeBtns = []; // the buttons the theme is chosen from: one in the rail, one in the phone's menu
 let loadedVersion = ''; // the server's version when this page was loaded: what its script is
 // The scope the shell's links carry on: the project and the window of the last view that
@@ -180,10 +183,19 @@ function buildShell(signedIn) {
   railSearch.addEventListener('click', openSearch);
   barSearch.addEventListener('click', openSearch);
   helpBtn.addEventListener('click', showHelp);
+  projectList.addEventListener('scroll', moreBelow);
+  window.addEventListener('resize', moreBelow);
+  // The rest take what room the rail has, and the list scrolls where that is not enough.
+  // Where the first of them is still out of the list, it is scrolled to begin there: a list
+  // that looked the same after the click would seem not to have taken it.
   projectMore.addEventListener('click', () => {
     const all = projectList.classList.toggle('all');
     projectMore.setAttribute('aria-expanded', String(all));
-    projectMore.textContent = all ? 'Fewer' : `${f.num(projectDirs.length - RAIL_PROJECTS)} more`;
+    projectMore.textContent = all ? 'Fewer' : `${f.num(projectBehind)} more`;
+    const list = projectList.getBoundingClientRect();
+    const first = projectList.querySelector('li.extra')?.getBoundingClientRect();
+    projectList.scrollTop = all && first && first.bottom > list.bottom ? projectList.scrollTop + first.top - list.top : 0;
+    moreBelow();
   });
   projects.list().then((dirs) => { projectDirs = dirs; drawProjects(); });
   drawProjects();
@@ -200,36 +212,59 @@ function themeMenu() {
   return menu(btn, [{ head: 'Theme' }, ...themeChoices()], { cls: 'theme-menu', align: 'right', label: 'Theme' });
 }
 
-// The rail's projects: the most recently used first, the chosen one marked. Chosen, a
-// project narrows the view on screen; from a session, which is no view's, it opens the list.
-function drawProjects() {
-  const chosen = scope.project;
-  let shown = projectDirs.slice(0, RAIL_PROJECTS);
-  if (chosen && projectDirs.some((p) => p.cwd === chosen) && !shown.some((p) => p.cwd === chosen)) shown = [{ cwd: chosen }, ...shown];
-  fill(projectList,
-    h('li', null, h('a', { class: 'nav-link', dataset: { project: '' }, title: 'Every project' }, icon('folder'), h('span', { class: 'nav-text' }, 'All projects'))),
-    shown.map((p) => h('li', null, h('a', { class: 'nav-link', dataset: { project: p.cwd }, title: p.cwd || null },
+// fromBehind is the project chosen from behind the button — not one of the most recently
+// used — or undefined for none.
+const fromBehind = () => projectDirs.find((p, i) => scope.project && i >= RAIL_PROJECTS && p.cwd === scope.project);
+
+// The rail's projects: every one, the most recently used first, the chosen one marked.
+// Chosen, a project narrows the view on screen; from a session, which is no view's, it opens
+// the list. One chosen from behind the button is drawn first of them, where a low window
+// shows it too; the rows are drawn again only when that one changes, and which of the others
+// stand behind the button is said as the scope changes (syncProjects).
+function drawProjects(r) {
+  const row = (p) => p
+    ? h('li', null, h('a', { class: 'nav-link', dataset: { project: p.cwd }, title: p.cwd || null },
       icon('folder'), h('span', { class: 'nav-text' }, f.shortPath(p.cwd) || '(no directory)'),
-      p.sessions != null && h('span', { class: 'n' }, f.num(p.sessions))))));
-  projectList.classList.toggle('has-more', projectDirs.length > RAIL_PROJECTS);
-  projectMore.hidden = projectDirs.length <= RAIL_PROJECTS;
-  if (!projectList.classList.contains('all')) projectMore.textContent = `${f.num(projectDirs.length - RAIL_PROJECTS)} more`;
-  syncProjects();
+      p.sessions != null && h('span', { class: 'n' }, f.num(p.sessions))))
+    : h('li', null, h('a', { class: 'nav-link', dataset: { project: '' }, title: 'Every project' }, icon('folder'), h('span', { class: 'nav-text' }, 'All projects')));
+  const first = fromBehind();
+  projectFirst = first;
+  projectRows = first ? [null, first, ...projectDirs.filter((p) => p !== first)] : [null, ...projectDirs];
+  const at = projectList.scrollTop; // drawn again with the rest listed, the list keeps its place
+  fill(projectList, projectRows.map(row));
+  projectList.scrollTop = at;
+  syncProjects(r);
+  moreBelow();
 }
 
-// syncProjects points each project at the view on screen, narrowed to it, and marks the
-// one in the scope
+// The list fades at its foot while it has more beyond what it shows (app.css: .below)
+const moreBelow = () => projectList.classList.toggle('below', projectList.scrollTop + projectList.clientHeight < projectList.scrollHeight - 1);
+
+// syncProjects points each project at the view on screen, narrowed to it, marks the one in
+// the scope, and puts all but the most recently used behind the button, the chosen one
+// excepted
 function syncProjects(r) {
-  for (const a of projectList.querySelectorAll('[data-project]')) {
+  const rest = behind(projectDirs, scope.project, RAIL_PROJECTS);
+  const at = new Map(projectDirs.map((p, i) => [p, rest[i]]));
+  let more = 0;
+  [...projectList.children].forEach((li, i) => {
+    const a = li.firstChild;
     const cwd = a.dataset.project;
     if (r && FOLLOW.has(r.name)) {
       const q = new URLSearchParams(r.query);
       if (cwd) q.set('project', cwd); else q.delete('project');
       a.href = r.name === 'sessions' ? '/' + (q.toString() ? '?' + q : '') : location.pathname + '?' + q;
     } else a.href = withScope('/', { project: cwd, since: scope.since });
-    if (cwd === scope.project) a.setAttribute('aria-current', 'true');
+    // The first row is every project's, and is current while none is chosen. A project with no
+    // directory is no place of its own: its row leads where that one does, and is not current.
+    const here = i === 0 ? !scope.project : Boolean(cwd) && cwd === scope.project;
+    if (here) a.setAttribute('aria-current', 'true');
     else a.removeAttribute('aria-current');
-  }
+    if (i && at.get(projectRows[i])) { li.classList.add('extra'); more++; } else li.classList.remove('extra');
+  });
+  projectBehind = more;
+  projectMore.hidden = more === 0;
+  if (!projectList.classList.contains('all')) projectMore.textContent = `${f.num(more)} more`;
 }
 
 // listHref is the sessions list of the project being followed: where the brand goes, and
@@ -250,7 +285,9 @@ function render(r, how) {
       else el.removeAttribute('aria-current');
     }
   }
-  syncProjects(r);
+  // A project chosen from behind the button is drawn first of them, so the rows are drawn
+  // again when that one changes
+  if (fromBehind() !== projectFirst) drawProjects(r); else syncProjects(r);
   if (view?.update?.(r, how)) return;
   view?.unmount?.();
   ctrl?.abort();

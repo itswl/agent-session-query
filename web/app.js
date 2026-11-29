@@ -420,11 +420,12 @@ const theme = () => document.documentElement.dataset.theme || (matchMedia('(pref
 // left to their media queries when the system's is followed.
 const THEME_COLOR = { light: '#f6f6f7', dark: '#0b0b0d' };
 
-// The colour in force as the page was loaded. An iPhone's Home Screen app paints the bar
-// above the page from the page's colour as the page loads, and takes none after it: there a
-// choice that changes the colour is kept (theme.js says it before the first paint) and the
-// page is loaded again in it. A desk browser takes the colour as it is given, and nothing is
-// loaded again.
+// The colour in force as the page came up. The bar above the page in an iPhone's Home Screen
+// app takes no colour given to it while the page is open: it keeps the one the page came up
+// in, until the app is entered again. There a choice that changes the colour is kept (theme.js
+// says it before the first paint) and the page is loaded again in it — the one way a page has
+// to come up again. A desk browser takes the colour as it is given, and nothing is loaded
+// again.
 const loadedIn = THEME_COLOR[theme()];
 
 function renderTheme() {

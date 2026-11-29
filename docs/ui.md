@@ -89,8 +89,8 @@ branch (a branch whose name contains it, as on the command line), and *All branc
 off. A row's CLI narrows it to that store the same way.
 
 A menu stays on screen. One that would run past an edge of the window is moved in from it, and
-one that has no room beneath it — the theme, at the foot of the rail on a low desk — opens over
-its button instead.
+one that has no room beneath it — as the theme has at the foot of the rail, on any desk —
+opens over its button instead.
 
 All of it lives in the address, so a narrowed list can be bookmarked and Back goes where you
 expect. A filtered list is marked from the same time as the whole one, and looking at it counts
@@ -348,10 +348,11 @@ each hour as dark as the time agents worked in it, and each day's time at the en
 The page follows the system's colour scheme, and the theme is a choice of three — *As the
 system*, *Light*, *Dark* — made the same way on a desk (at the foot of the rail) and on a phone
 (in ⋯). A choice can be undone, and the system followed again. On a phone the browser's own bar
-is told the colour too — on an iPhone's Home Screen app, which takes the colour of the bar above
-the page as the page loads and from nothing after, the page is loaded again in a theme chosen
-there. It is laid out for a phone as well as a desk: the board folds, the
-outline gives way to the strip, a sheet comes from the bottom instead of the side.
+is told the colour too. An iPhone's Home Screen app takes no colour given to the bar above the
+page while the page is open, so a theme chosen there is kept and the page is loaded again in
+it, with the colour said before anything is drawn. It is laid out for a phone as well as a
+desk: the board folds, the outline gives way to the strip, a sheet comes from the bottom
+instead of the side.
 
 <p>
 <img src="screenshots/sessions-dark.png" width="62%" alt="Now, dark">

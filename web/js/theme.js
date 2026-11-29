@@ -1,6 +1,7 @@
 // Runs before the first paint, so that a chosen theme never flashes the other one — and so
-// that the system's own bar is painted in it too, where one is painted from the page as the
-// page loads (an iPhone's Home Screen app): a colour given to such a bar later is not taken.
+// that the system's own bar is told it too, where one keeps the colour the page came up with
+// (an iPhone's Home Screen app): a colour given to such a bar while the page is open is not
+// taken.
 try {
   const theme = localStorage.getItem('asq-theme');
   if (theme === 'light' || theme === 'dark') {

@@ -24,8 +24,8 @@ On a phone there is a bar — the name, the status, the search, and ⋯ for the 
 and the way out — and five tabs at the bottom: **Now, Digest, Failures, Files, Usage**. They
 take the safe areas of a notched screen, so nothing sits under the home indicator.
 
-A session is read with none of this around it: the rail, the bar and the tabs stand aside, and
-the session's own bar says the way back.
+On a phone a session is read with none of this around it: the bar and the tabs stand aside, and
+the session's own bar says the way back. On a desk the rail stays.
 
 Installed as an app, it opens on a shortcut: *Search*, *Failures* or *Digest*, from the icon's
 menu. Opened again while it is already open, the window there is brought forward rather than a
@@ -102,7 +102,9 @@ the 10, 20 or 50 most recent — and draws it, with a button that copies it whol
 ## Finding a session
 
 The search is one box, opened over whatever is on screen: `/`, ⌘K or Ctrl K, the field in the
-rail, the glass on a phone's bar.
+rail, the glass on a phone's bar. A session on a phone has no bar of the page's: from there the
+search is a step back to a view, and the glass in a session's own bar looks in that session
+alone.
 
 ![The search over the page](screenshots/palette.png)
 
@@ -149,7 +151,8 @@ The bar that stays at the top has the way back, where the session's agent stands
 in words, while there is something to stand at: *working*, *waiting on Bash: npm test*, *your
 turn* — the title once the page's own has scrolled away, find, **Brief**, **Keep** and ⋯, which
 holds *Export* (Markdown, JSON, JSON Lines or a standalone page), *Copy the reference* and *Copy
-the resume command*.
+the resume command*. On a phone the bar has find and ⋯ alone: *Brief* and *Keep* stand in the
+session's head.
 
 ![A session](screenshots/session.png)
 

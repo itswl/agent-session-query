@@ -368,7 +368,9 @@ found. See [Deploying](deploy.md#keeping-it-running).
 **`asq skill`** — prints the skill that tells an agent when to reach for asq and how, built into
 the binary, to save where its CLI reads skills: `~/.claude/skills/agent-sessions/SKILL.md` for
 Claude Code, `~/.agents/skills/agent-sessions/SKILL.md` for Codex, Gemini CLI, OpenCode and Pi
-([A skill](mcp.md#a-skill)). On a terminal it says so on stderr. It writes nothing itself.
+([A skill](mcp.md#a-skill)). On a terminal it says so on stderr. It writes nothing itself. A
+client that takes skills from an MCP server has the same skill from [`asq mcp`](mcp.md#from-the-server),
+saved nowhere.
 
 **`asq otel`** — export to an OpenTelemetry collector. See [Telemetry](telemetry.md).
 

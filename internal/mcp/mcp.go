@@ -30,7 +30,7 @@ import (
 )
 
 // The protocol revisions this server answers to after initialize, newest first. A server
-// of tools and prompts reads the same in all of them.
+// of tools, prompts and one skill served as a file reads the same in all of them.
 var protocols = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
 
 // modern is the revision that does without initialize: each request says in its _meta which
@@ -51,8 +51,8 @@ const (
 	metaServerInfo = "io.modelcontextprotocol/serverInfo"
 )
 
-// listTTL is how long a client may keep the lists of tools and prompts, and what
-// server/discover says: they change only with the binary.
+// listTTL is how long a client may keep the lists of tools and prompts, what server/discover
+// says, and the skill the server serves: they change only with the binary.
 const listTTL = int64(time.Hour / time.Millisecond)
 
 // Instructions is said once, before any tool is called: what the content is, when to
@@ -82,6 +82,7 @@ const Instructions = "The session history of every agent CLI on the machine asq 
 	"- the question is what was done or spent over a stretch of time — digest for the work, usage for the tokens.\n" +
 	"read opens a session by the ref every line of an answer starts with: the outline first, then ref#N for one turn, then seq for one step whole — a search's lines end with that number. To find where something was said in one long session, search with session (\"this\" for your own).\n" +
 	"files names the turns that read or changed a file; why, before changing a line, for the session that wrote it — git blame's commit, the turn that made it; projects, the directories sessions ran in; health, which CLIs' histories were found and what version answers. Narrow with project, source or since rather than raising limit.\n" +
+	"The agent-sessions skill, served at skill://agent-sessions/SKILL.md, says all this at length.\n" +
 	"What the repository and this conversation say comes first: the history says what was done, not what is true now."
 
 // metaClientInfo is where a request of the 2026-07-28 revision says which client sent it.
@@ -106,7 +107,11 @@ type Server struct {
 
 // New is a server with the defaults a live history wants.
 func New(a *app.App, log io.Writer) *Server {
-	return &Server{App: a, MaxAge: 2 * time.Second, Wait: 8 * time.Second, Log: log}
+	s := &Server{App: a, MaxAge: 2 * time.Second, Wait: 8 * time.Second, Log: log}
+	if skillServed() == nil {
+		s.logf("the agent-sessions skill is not served over MCP, %s", servedWhy)
+	}
+	return s
 }
 
 type request struct {
@@ -365,8 +370,10 @@ func modernResult(method string, result any) any {
 	m["resultType"] = "complete"
 	m["_meta"] = map[string]any{metaServerInfo: serverInfo()}
 	switch method {
-	case "server/discover", "tools/list", "prompts/list":
-		// The same for every caller: nothing in them is anyone's
+	case "server/discover", "tools/list", "prompts/list", "resources/list", "resources/templates/list",
+		"resources/read", "skills/list", "skills/get":
+		// The same for every caller: nothing in them is anyone's, and the skill is the
+		// release's as long as the lists are
 		m["ttlMs"], m["cacheScope"] = listTTL, "public"
 	}
 	return m
@@ -416,14 +423,28 @@ func (s *Server) dispatch(ctx context.Context, method string, params json.RawMes
 		return map[string]any{"prompts": listPrompts()}, nil
 	case "prompts/get":
 		return s.getPrompt(ctx, params)
+	case "resources/list", "resources/templates/list", "resources/read", "skills/list", "skills/get":
+		// The skill's file (skills.go); where there is none to serve, these are no methods
+		if k := skillServed(); k != nil {
+			return k.answer(method, params)
+		}
 	}
 	return nil, &rpcError{Code: codeNoMethod, Message: "unknown method: " + method}
 }
 
-// capabilities are what this server offers: tools, and prompts, neither of which changes
-// while it runs.
+// capabilities are what this server offers: tools, prompts, and the agent-sessions skill —
+// declared as the Skills extension has a server declare it, and as the file it is read
+// through, which is why resources are declared too — none of which changes while it runs.
+// The extension is declared to a client of every revision alike: clients negotiated them
+// through initialize before revision 2026-07-28 made them official, and one that knows
+// nothing of them reads the key as nothing.
 func capabilities() map[string]any {
-	return map[string]any{"tools": map[string]any{"listChanged": false}, "prompts": map[string]any{"listChanged": false}}
+	caps := map[string]any{"tools": map[string]any{"listChanged": false}, "prompts": map[string]any{"listChanged": false}}
+	if skillServed() != nil {
+		caps["resources"] = map[string]any{"listChanged": false}
+		caps["extensions"] = map[string]any{skillsExtension: map[string]any{}}
+	}
+	return caps
 }
 
 // negotiate picks the revision to speak: the client's, when this server knows it, and

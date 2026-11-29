@@ -281,7 +281,9 @@ asq skill > ~/.claude/skills/agent-sessions/SKILL.md    # Claude Code
 asq skill > ~/.agents/skills/agent-sessions/SKILL.md    # Codex, Gemini CLI, OpenCode, Pi
 ```
 
-On Windows the lines are cmd's: [A skill](docs/mcp.md#a-skill).
+On Windows the lines are cmd's: [A skill](docs/mcp.md#a-skill). A client that takes skills from an MCP
+server — Claude Code from 2.1.331, VS Code, OpenCode behind a flag — has it from `asq mcp` without saving
+anything: [From the server](docs/mcp.md#from-the-server).
 
 Thirteen tools — `search`, `sessions`, `read`, `brief`, `pack`, `usage`, `failures`, `digest`,
 `files`, `projects`, `why` and `health`, which only read, and `keep`, which copies a session into

@@ -122,7 +122,7 @@ func TestProtocol(t *testing.T) {
 		`{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}`,
 		`{"jsonrpc":"2.0","id":3,"method":"ping"}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/list"}`,
-		`{"jsonrpc":"2.0","id":5,"method":"resources/list"}`,
+		`{"jsonrpc":"2.0","id":5,"method":"logging/setLevel"}`,
 		`this is not json`,
 		`[{"jsonrpc":"2.0","id":6,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/progress"},{"jsonrpc":"2.0","id":7,"method":"ping"}]`,
 		`{"jsonrpc":"2.0","id":"eight","method":"tools/call","params":{"name":"nope"}}`,
@@ -1071,10 +1071,10 @@ func TestTheStatelessRevision(t *testing.T) {
 		{call, h("tools/call", "Mcp-Name", "projects", "MCP-Protocol-Version", "2025-11-25"), 400, `MCP-Protocol-Version header value \"2025-11-25\" does not match body value \"2026-07-28\"`},
 		{`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2099-01-01","io.modelcontextprotocol/clientCapabilities":{}}}}`,
 			map[string]string{"MCP-Protocol-Version": "2099-01-01", "Mcp-Method": "tools/list"}, 400, `"code":-32022`},
-		{`{"jsonrpc":"2.0","id":1,"method":"resources/list","params":{` + m("") + `}}`, h("resources/list"), 404, `"code":-32601`},
+		{`{"jsonrpc":"2.0","id":1,"method":"logging/setLevel","params":{` + m("") + `}}`, h("logging/setLevel"), 404, `"code":-32601`},
 		// The earlier revisions, as they were: no headers asked for, an unknown method 200
 		{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"projects","arguments":{}}}`, nil, 200, "/work/alpha"},
-		{`{"jsonrpc":"2.0","id":1,"method":"resources/list"}`, map[string]string{"MCP-Protocol-Version": "2025-11-25"}, 200, `"code":-32601`},
+		{`{"jsonrpc":"2.0","id":1,"method":"logging/setLevel"}`, map[string]string{"MCP-Protocol-Version": "2025-11-25"}, 200, `"code":-32601`},
 	} {
 		rec := post(tc.body, tc.headers)
 		if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.want) {

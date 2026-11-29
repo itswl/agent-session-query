@@ -356,24 +356,50 @@ keeps its files. What it prints is the skill of the release it is: save it again
 upgrade. In this repository it is [`.agents/skills/agent-sessions`](../.agents/skills/agent-sessions/SKILL.md),
 for the agents opened here that read a repository's `.agents/skills`.
 
+### From the server
+
+The MCP server serves the same skill, as [Skills over
+MCP](https://modelcontextprotocol.io/extensions/skills/overview) has a server do it: listed by
+`skills/list`, told of by `skills/get`, and read with `resources/read` at
+`skill://agent-sessions/SKILL.md` — with its size, its digest and its front matter, which a
+client checks the file against. A client that takes skills from a server has it from `asq mcp`
+without anyone saving anything, named for the server (`/asq:agent-sessions` in Claude Code),
+and it is always the skill of the release that answers:
+
+| client | |
+|---|---|
+| Claude Code | from 2.1.331: a public beta there, on for a Pro, Max or Ultra sign-in, and off in `claude -p` and the Agent SDK |
+| VS Code, with GitHub Copilot | from 1.147, with a consent per server |
+| OpenCode | behind `experimental.mcp_skills` |
+
+The others do not take skills from a server yet. For them the file is one of the server's
+resources, which the `instructions` name, and saving it as above is still the way.
+
 ## Protocol notes
 
-Tools and prompts; no resources, sampling or subscriptions — nothing it offers changes while it
-runs. Revisions 2024-11-05 through 2025-11-25 are answered in kind after `initialize`, and
+Tools, prompts and one skill, served as a file — which makes the server one of resources too;
+no resource templates, sampling or subscriptions — nothing it offers changes while it runs.
+Revisions 2024-11-05 through 2025-11-25 are answered in kind after `initialize`, and
 2026-07-28, which does without it, request by request, on the same server and over both
 transports:
 
 - `server/discover` says what `initialize` says — the revisions, what is offered, and the
   instructions, which a client of that revision has from here or not at all.
+- The skill is declared as the Skills extension (`io.modelcontextprotocol/skills`) beside
+  `resources`, in every revision, and is asked for by a client only once it has seen that:
+  `skills/list` and `skills/get` answer its entry — the `uri` of its `SKILL.md`, its front
+  matter as it was written, and the one file's size and SHA-256 digest — and `resources/read`
+  the file itself. Another uri is `-32602`, as a resource that is not served is.
 - A request that names 2026-07-28 in `_meta` must say what its client can do
   (`clientCapabilities`), and is answered with `resultType` and the server's name; the lists
-  of tools and prompts say a client may keep them an hour. One that names a revision the server
-  does not speak is answered `-32022` with those it does. One that names none, or an earlier
-  one, is answered as `initialize` agreed.
-- Over HTTP such a request carries its revision, method and tool or prompt name in headers
-  too (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`), and one whose headers are missing or
-  say other than its body is answered `400`, as is a revision not spoken; a method the server
-  does not have is `404`. A request of an earlier revision needs none of these headers.
+  of tools and prompts, and the five answers about the skill, say a client may keep them an
+  hour. One that names a revision the server does not speak is answered `-32022` with those it
+  does. One that names none, or an earlier one, is answered as `initialize` agreed.
+- Over HTTP such a request carries its revision, method and tool, prompt or resource name in
+  headers too (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`), and one whose headers are
+  missing or say other than its body is answered `400`, as is a revision not spoken; a method
+  the server does not have is `404`. A request of an earlier revision needs none of these
+  headers.
 
 On stdio each request runs on its own, so a slow search does not hold up a ping, and
 `notifications/cancelled` stops the request it names. stdout carries the protocol and nothing

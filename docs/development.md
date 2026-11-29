@@ -17,9 +17,10 @@ One direction of dependency, top to bottom; nothing below knows what is above it
 cmd/asq                 main: hands the arguments to cli
 internal/cli            the command line: flags in, text or JSON out
 internal/server         the HTTP API, the guards and the token, the live stream; serves web/
-internal/mcp            the MCP server: stdio and HTTP, thirteen tools and two prompts
+internal/mcp            the MCP server: stdio and HTTP, thirteen tools, two prompts, the skill served
 internal/otel           OTLP export: what a turn becomes, the ledger of what was sent
-internal/skill          the agent-sessions skill, built in: what asq skill prints
+internal/skill          the agent-sessions skill, built in: what asq skill prints, and its front matter as the
+                        MCP server tells of it
 internal/service        asq serve kept running: launchd, systemd, Task Scheduler
 web/                    the page: hand-written HTML, CSS and ES modules, embedded as they are
         │

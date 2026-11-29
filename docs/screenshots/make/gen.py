@@ -1949,6 +1949,34 @@ s.api_error('API Error: 529 {"type":"error","error":{"type":"overloaded_error","
 s.save()
 rnd.setstate(before)
 
+# Right now: an agent waiting on a call it made — a command written and not yet answered,
+# which is a command still running or a prompt asking permission, as transcripts do not tell
+# apart — and one at work. Drawn from the generator's state and put back, like the one above,
+# so that the board on the page's first screen has every lane to show. Each starts from that
+# state a little way on — a draw is taken first — so that none takes the ids of the one
+# above: a session is known on the page by its id, and two of one id are read as one.
+before = rnd.getstate()
+rnd.getrandbits(128)
+s = Claude(BI, 'main', 'Add a dead-letter queue for failed webhooks')
+s.ask('Webhooks that fail all their retries are dropped silently. Put them on a dead-letter queue instead.', at=ago(9))
+s.bash('psql "$DEV_DATABASE_URL" -c "SELECT count(*) FROM webhook_deliveries WHERE status = \'failed\'"',
+       ' count \n-------\n    37\n(1 row)', 'Count the deliveries that failed', dur=0.4)
+s.read(BID + '/internal/webhooks/deliver.go', DELIVER_BEFORE)
+s._respond([{'type': 'text', 'text': 'The queue belongs beside the delivery worker, so its tests have to say what happens to a delivery that is given up. Running them takes a while.'},
+            {'type': 'tool_use', 'id': rid('toolu_01', 22), 'name': 'Bash',
+             'input': {'command': 'go test ./internal/webhooks/ -run TestDeadLetter -count=1', 'description': 'Run the dead-letter tests'}}], 'tool_use')
+s.save()
+rnd.setstate(before)
+
+before = rnd.getstate()
+rnd.getrandbits(256)
+c = Codex(DA, 'feat/csv-export', at=ago(5))
+c.ask('The CSV export drops the last row of the invoices table. Find out why and fix it.')
+c.respond('**Reading the export**\n\nThe exporter stops at the page boundary, so the last row of the final page is never written.',
+          [('exec', "sed -n '1,60p' src/export/csv.ts", catn(USAGE_PAGE_NEW), 0, 0.1)])
+c.save()
+rnd.setstate(before)
+
 # ================================================================ the files on disk
 write_files()
 n_claude = sum(1 for r, _, fs in os.walk(CLAUDE) for f in fs if f.endswith('.jsonl') and '/subagents' not in r)

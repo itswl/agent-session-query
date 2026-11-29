@@ -53,19 +53,19 @@ go together: what the API has and the page does not is there for a script.
 
 | operation | command line | HTTP API | the page | MCP |
 |---|---|---|---|---|
-| sessions listed, and searched by title or directory | `ls` | `GET /api/sessions` | the list | `sessions` |
-| turns by their words, in every session or in one | `search`, with `--session` | `GET /api/search`, with `session` | the search, and *find in session* | `search`, with `session` |
+| sessions listed, and searched by title or directory | `ls` | `GET /api/sessions` | Now: the board, by where the agents stand, and the log | `sessions` |
+| turns by their words, in every session or in one | `search`, with `--session` | `GET /api/search`, with `session` | the search — its box over any view, and its page — and *find in session* | `search`, with `session` |
 | a session read: outline, turns, one step | `show` | `…/turns`, `…/items/{seq}` | a session | `read` |
-| a brief of one session, a pack of several | `brief`, `pack` | `…/brief`, `GET /api/pack` | the brief of the session open | `brief`, `pack`; the prompts `handoff` and `catchup` |
+| a brief of one session, a pack of several | `brief`, `pack` | `…/brief`, `GET /api/pack` | the brief of the session open, and *Hand off*, a pack of what a list selects | `brief`, `pack`; the prompts `handoff` and `catchup` |
 | the command that resumes a session in its CLI | `resume` | the session's `resume` | shown, to copy | said in a brief |
 | usage, failures, digest, files | the commands of those names | the endpoints of those names | views of those names | tools of those names |
-| the directories sessions ran in | `projects` | `GET /api/projects` | the project picker | `projects` |
+| the directories sessions ran in | `projects` | `GET /api/projects` | the projects in the rail, and each view's project picker | `projects` |
 | a session followed as it is written | `show -f` | `GET /api/events` | live | — an agent asks turn by turn: `sessions(state="working")` and `read(turns="last")` are its poll; the server offers no subscriptions, and nothing it offers changes while it runs |
 | a session written to a file | `export` | `…/export` | the download links | — a model reads text in a context, which `read` gives; a file is for programs |
 | why a line is as it is: the commit that last changed it, and the turns behind it | `why` | `GET /api/why` | — asked of an editor or a shell, not of the history | `why`. Over HTTP both run git where the path says, so both want it whole and under a directory a session ran in |
-| a copy kept of a session its CLI deletes | `keep` | `POST …/keep` | the Keep control | `keep`, for one session: the one operation that writes, and only to asq's own state. `--all`, `--off` and `--dir` are a person's, and are not given to an agent |
+| a copy kept of a session its CLI deletes | `keep` | `POST …/keep` | *Keep*, in a session's bar | `keep`, for one session: the one operation that writes, and only to asq's own state. `--all`, `--off` and `--dir` are a person's, and are not given to an agent |
 | a picture pasted into an ask or returned by a tool | — text only; a tool call's line counts them | `…/attachments/{n}` | beneath its step | `read`, with `seq` and `picture=n`: that file as an image block beside the text, only when it is asked for, of the kinds the page shows and up to 2 MB |
-| where asq stands: version, index, each store | `doctor`, `index` | `GET /api/health` | the status bar | `health`, without doctor's reading of a store's format and without the guard counts, which are for whoever runs the server |
+| where asq stands: version, index, each store | `doctor`, `index` | `GET /api/health` | the status, at the foot of the rail and in a phone's bar | `health`, without doctor's reading of a store's format and without the guard counts, which are for whoever runs the server |
 | asq itself: served, probed, kept running, traced, taken off | `serve`, `ping`, `service`, `otel`, `uninstall` — and `mcp` and `skill`, which open the last column | — | — | — a person's, about asq rather than about the history |
 
 ## How a transcript becomes turns
@@ -257,7 +257,8 @@ The page's screenshots in `docs/screenshots/` are of a synthetic history: nothin
 anyone's. `docs/screenshots/make/gen.py` writes it — a Claude Code store and a Codex store under
 `/tmp/demo`, and the projects they worked in under `/tmp/work`, both emptied first — with times
 relative to now, files whose modification times give the Files view each of its states,
-failures that pass later, and a turn that ended on an error. Then serve it and take the pictures:
+failures that pass later, a turn that ended on an error, and — for the board's lanes — an agent
+waiting on a call and one at work. Then serve it and take the pictures:
 
 ```sh
 python3 docs/screenshots/make/gen.py
@@ -267,7 +268,7 @@ env -i PATH=/usr/bin:/bin HOME=/tmp/demo ASQ_INDEX=/tmp/demo/index.db ASQ_STATE=
 ```
 
 and run `docs/screenshots/make/shots.js` — a Playwright page function — from the repository's
-root. It takes the eleven images at their sizes: 1440×900, and the phone's 390×844.
+root. It takes the thirteen images at their sizes: 1440×900, and the phone's 390×844.
 
 ## Releasing
 

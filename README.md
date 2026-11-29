@@ -246,12 +246,14 @@ asq serve --open        # http://127.0.0.1:7717
 
 ![A session in the page: its turns, and one turn opened to its steps](docs/screenshots/session-steps.png)
 
-The same record in a browser: the list with filters, search with highlighted hits, a session as
-a timeline of turns that opens down to a single tool call's full output and the pictures pasted
-or returned in it, usage charts, failures and a digest — updating live while agents work, and
-saying which of them are working, which wait on a command or a permission prompt, and which have
-finished and wait for you. It listens on loopback only and refuses to listen anywhere else
-without a token. `asq service install` keeps it running, started at login.
+The same record in a browser, and as an app on a phone. It opens on **Now**: a board of every
+session whose agent is waiting on a command or a permission prompt, is waiting for you, or is at
+work, and beneath it the latest sessions. A search box over any view finds a turn by its words; a
+session is read as a timeline of turns that opens down to a single tool call's full output and the
+pictures pasted or returned in it, with a brief — or, for several sessions, a pack — ready to hand
+to another agent; and digest, failures, files and usage say what a window of time added up to. All
+of it updates live while agents work. It listens on loopback only and refuses to listen anywhere
+else without a token. `asq service install` keeps it running, started at login.
 → [The page](docs/ui.md) · [HTTP API](docs/api.md) · [Deploying](docs/deploy.md)
 
 ## For agents: MCP

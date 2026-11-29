@@ -9,6 +9,7 @@ import (
 
 	"github.com/itswl/agent-session-query/internal/index"
 	"github.com/itswl/agent-session-query/internal/model"
+	"github.com/itswl/agent-session-query/internal/txt"
 )
 
 // An answer held to a budget — what an agent reads is paid for by the token — leaves out
@@ -89,5 +90,6 @@ func Cut(text string, budget int, advice string) string {
 	if nl := strings.LastIndexByte(text[:at], '\n'); nl > budget/2 {
 		at = nl
 	}
+	at = txt.Before(text, at) // not inside a character written with several (see txt.Cut)
 	return text[:at] + fmt.Sprintf("\n\n[Cut here: %d more characters. %s]", len(text)-at, advice)
 }

@@ -110,6 +110,22 @@ func TestFormat(t *testing.T) {
 		{"hours of work", []any{"work", (38*60 + 20) * 60_000}, "38h 20m"},
 		{"no work", []any{"work", 0}, ""},
 
+		// The first line of a text, cut where a character written with several ends: a letter
+		// and its vowel signs, an emoji and its skin tone, two emoji and the joiner between
+		// them — not a letter alone before the …, nor half an emoji
+		{"a line cut at its limit", []any{"firstLine", "one two three", 7}, "one two…"},
+		{"a line that fits", []any{"firstLine", "one two three", 13}, "one two three"},
+		{"the first line only", []any{"firstLine", "  first\nsecond", 160}, "first"},
+		{"a letter and its vowel sign", []any{"firstLine", "\u0915\u093f\u0924\u093e\u092c \u0918\u0930", 3}, "\u0915\u093f…"},
+		{"not a letter alone", []any{"firstLine", "\u0915\u093f\u0924\u093e\u092c", 1}, "…"},
+		{"an emoji and its skin tone", []any{"firstLine", "\U0001F44D\U0001F3FD\U0001F44D\U0001F3FD ok", 2}, "\U0001F44D\U0001F3FD…"},
+		{"a family held by joiners", []any{"firstLine", "\U0001F468\u200D\U0001F469\u200D\U0001F466 ok", 2}, "…"},
+		{"an emoji is one character", []any{"firstLine", "\U0001F44D ok", 1}, "\U0001F44D…"},
+		{"a line cut", []any{"cut", "one two three", 7}, "one two"},
+		{"a line that fits", []any{"cut", "one two", 9}, "one two"},
+		{"a letter and its vowel sign, cut", []any{"cut", "\u0915\u093f\u0924\u093e\u092c \u0918\u0930", 3}, "\u0915\u093f"},
+		{"an emoji and its skin tone, cut", []any{"cut", "\U0001F44D\U0001F3FD\U0001F44D\U0001F3FD ok", 2}, "\U0001F44D\U0001F3FD"},
+
 		// How a turn ended, as its head says it: a turn whose work ended on an error says so
 		// with the error's first line, and the line whole on hover — not fine, not failed,
 		// which is for calls, and not interrupted when it was stopped too. The turn the agent

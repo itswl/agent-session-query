@@ -159,9 +159,23 @@ export function repeats(title, text) {
 // beneath names a path beneath a directory from there, as the brief does; any other whole.
 export const beneath = (path, dir) => (dir && (path.startsWith(dir + '/') || path.startsWith(dir + '\\')) ? path.slice(dir.length + 1) : path);
 
+// A character may be written with several — a letter and its vowel signs, an emoji and its
+// skin tone, two emoji and the joiner between them — and text is cut where one ends and
+// never inside one: not a letter alone before the …, nor a skin tone after the cut.
+const JOINS = /[\p{M}\u200d\p{Emoji_Modifier}]/u;
+
+// cut is the first max characters of a line: the line itself where it has no more.
+export const cut = (line, max) => {
+  const chars = Array.from(line);
+  let end = Math.max(max, 0);
+  while (end > 0 && end < chars.length && (JOINS.test(chars[end]) || chars[end - 1] === '\u200d')) end--;
+  return chars.length > end ? chars.slice(0, end).join('') : line;
+};
+
 export function firstLine(text, max = 160) {
   const line = (text || '').split('\n').find((l) => l.trim()) || '';
-  return line.length > max ? line.slice(0, max) + '…' : line.trim();
+  const kept = cut(line, max);
+  return kept === line ? line.trim() : kept + '…';
 }
 
 // looked is the stores a server reads, from its health report, when none of them held a

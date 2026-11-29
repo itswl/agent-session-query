@@ -1044,6 +1044,11 @@ func TestFitting(t *testing.T) {
 	if got := Cut(strings.Repeat("a line of text\n", 100), 300, "Ask for less."); len(got) > 400 || !strings.HasSuffix(got, "more characters. Ask for less.]") {
 		t.Errorf("cut = %q", got)
 	}
+	// Where the budget falls inside a character written with several, the whole character is
+	// left out: a thumb is not kept without its skin tone
+	if got := Cut("x"+strings.Repeat("\U0001F44D\U0001F3FD", 20), 5, "Ask for less."); !strings.HasPrefix(got, "x\n\n[Cut here:") || len(got) > 80 {
+		t.Errorf("a cut inside a character: %q", got)
+	}
 }
 
 // An outline says how a copy of its session is kept — one by one, with every session of its

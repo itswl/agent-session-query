@@ -146,7 +146,7 @@ function tool(it, ctx, props, seq) {
         h('span', { class: 'tool-status', dataset: { status }, title: STATUS[status] || status }, h('span', { class: 'sr' }, STATUS[status] || status)),
         h('span', { class: 'tool-kind', title: whatFor[t.kind] || t.kind || 'other' }, icon(kindIcon(t.kind))),
         h('span', { class: 'tool-name' }, t.name || 'tool'),
-        h('span', { class: 'tool-sum', title: summary.length > 80 ? summary.slice(0, 600) : null }, summary.replace(/\s+/g, ' ')),
+        h('span', { class: 'tool-sum', title: summary.length > 80 ? f.cut(summary, 600) : null }, summary.replace(/\s+/g, ' ')),
         h('span', { class: 'tool-meta dots' },
           status !== 'ok' && h('span', { class: 'st' }, STATUS[status] || status),
           t.exit != null && h('span', { class: t.exit ? 'bad' : null }, `exit ${t.exit}`),
@@ -192,5 +192,5 @@ function compact(input) {
     if (typeof input[k] === 'string' && input[k]) return input[k];
   }
   const s = JSON.stringify(input);
-  return s === '{}' ? '' : s.slice(0, 300);
+  return s === '{}' ? '' : f.cut(s, 300);
 }

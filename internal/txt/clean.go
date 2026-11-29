@@ -9,6 +9,7 @@ package txt
 import (
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -152,7 +153,89 @@ func secretLike(match string) bool {
 	return digit && upper
 }
 
-// Truncate cuts to limit characters, appending mark when it cuts.
+// A character may be written with more than one: a letter and the vowel signs that go with
+// it, a letter and an accent written after it, an emoji and its skin tone, two emoji and the
+// joiner between them. A cut that falls inside one leaves a bare letter before the … or a
+// detached mark after it. joins says which characters go on to the one before them, and
+// what cuts text here moves the cut to where such a character begins or ends. It is an
+// approximation of where a character ends, as a font draws one: a conjunct of Devanagari, a
+// syllable of Hangul jamo and a flag of two characters are not kept whole.
+
+// joins reports whether r goes on to the character before it: a combining mark — a vowel
+// sign, an accent, a variation selector — a zero-width joiner, or an emoji's skin tone.
+func joins(r rune) bool {
+	return unicode.Is(unicode.M, r) || r == 0x200D || r >= 0x1F3FB && r <= 0x1F3FF
+}
+
+// Cut is how many of runes to keep for its first limit characters, with no character
+// written with several of them parted by the cut: limit, or less where it would. The whole
+// character is left to the cut.
+func Cut(runes []rune, limit int) int {
+	n := min(max(limit, 0), len(runes))
+	for n > 0 && n < len(runes) && (joins(runes[n]) || runes[n-1] == 0x200D) {
+		n--
+	}
+	return n
+}
+
+// Whole is runes from the first character that stands on its own: those at the start that
+// go on to one before them are left out, as the cut that began the text there left the
+// rest of their character out.
+func Whole(runes []rune) []rune {
+	i := 0
+	for i < len(runes) && joins(runes[i]) {
+		i++
+	}
+	return runes[i:]
+}
+
+// Before is a cut at s[at], the start of a character, moved back to where the character it
+// would part begins: Cut for text not read into characters, which may be long.
+func Before(s string, at int) int {
+	for at > 0 && at < len(s) {
+		next, _ := utf8.DecodeRuneInString(s[at:])
+		last, size := utf8.DecodeLastRuneInString(s[:at])
+		if !joins(next) && last != 0x200D {
+			break
+		}
+		at -= size
+	}
+	return at
+}
+
+// after is a cut at s[at], the start of a character, moved past the characters that go on to
+// one before them: Whole for text not read into characters.
+func after(s string, at int) int {
+	for at < len(s) {
+		r, size := utf8.DecodeRuneInString(s[at:])
+		if !joins(r) {
+			break
+		}
+		at += size
+	}
+	return at
+}
+
+// cutAt is Cut as a byte offset in s: where to cut so that its first limit characters are
+// kept, and no character is parted. len(s) where s is no longer than that.
+func cutAt(s string, limit int) int {
+	if limit <= 0 {
+		return 0
+	}
+	end := 0
+	for range limit {
+		if end >= len(s) {
+			return len(s)
+		}
+		_, size := utf8.DecodeRuneInString(s[end:])
+		end += size
+	}
+	return Before(s, end)
+}
+
+// Truncate cuts to limit characters, appending mark when it cuts. A character written with
+// more than one is kept whole or left to the mark (see Cut), so that what is kept is never
+// longer than limit characters.
 func Truncate(s string, limit int, mark string) string {
 	if limit <= 0 {
 		return s
@@ -160,32 +243,30 @@ func Truncate(s string, limit int, mark string) string {
 	if len(s) <= limit { // bytes ≥ runes: short in bytes is short in runes
 		return s
 	}
-	count := 0
-	for i := range s {
-		if count == limit {
-			return s[:i] + mark
-		}
-		count++
+	end := cutAt(s, limit)
+	if end == len(s) { // long in bytes, and short in characters after all
+		return s
 	}
-	return s
+	return s[:end] + mark
 }
 
-// Cap cleans s and shortens it to about n characters, preferring to cut at a space.
-// It is how an ask or an answer is quoted in a line.
+// Cap cleans s and shortens it to about n characters, preferring to cut at a space, and
+// where there is none to cut at, before a character written with several (see Cut). It is
+// how an ask or an answer is quoted in a line.
 func Cap(s string, n int) string {
 	s = strings.TrimSpace(Clean(s))
 	runes := []rune(s)
 	if n <= 0 || len(runes) <= n {
 		return s
 	}
-	cut := runes[:n]
-	for i := len(cut) - 1; i > n/2; i-- {
-		if cut[i] == ' ' || cut[i] == '\n' {
-			cut = cut[:i]
+	kept := n
+	for i := n - 1; i > n/2; i-- {
+		if runes[i] == ' ' || runes[i] == '\n' {
+			kept = i
 			break
 		}
 	}
-	return strings.TrimRight(string(cut), " \n") + " …"
+	return strings.TrimRight(string(runes[:Cut(runes, kept)]), " \n") + " …"
 }
 
 // OneLine folds text to a single cleaned line of at most n characters.
@@ -205,6 +286,7 @@ func FirstLine(s string) string {
 
 // Preview keeps the head and the tail of a long text and says how much it left out. The
 // tail gets the larger share: the end of an output is where a command says how it failed.
+// A character written with several is kept whole at either end (see Cut and Whole).
 func Preview(s string, limit int) (string, bool) {
 	if len(s) <= limit {
 		return s, false
@@ -213,10 +295,12 @@ func Preview(s string, limit int) (string, bool) {
 	for head > 0 && !utf8.RuneStart(s[head]) {
 		head--
 	}
+	head = Before(s, head)
 	from := len(s) - tail
 	for from < len(s) && !utf8.RuneStart(s[from]) {
 		from++
 	}
+	from = after(s, from)
 	return s[:head] + "\n… " + bytesHuman(from-head) + " left out …\n" + s[from:], true
 }
 

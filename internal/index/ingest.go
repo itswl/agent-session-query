@@ -628,7 +628,7 @@ func tailPreview(s string, n int) string {
 		return s
 	}
 	runes := []rune(s)
-	return "…" + string(runes[len(runes)-n:])
+	return "…" + string(txt.Whole(runes[len(runes)-n:])) // not on a mark the cut left behind
 }
 
 // clipJSON shortens the long strings inside a JSON value, leaving its shape — and so

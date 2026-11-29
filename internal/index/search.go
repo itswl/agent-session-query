@@ -706,6 +706,7 @@ func snippet(text string, at, n int) string {
 	for hi < len(text) && !utf8.RuneStart(text[hi]) {
 		hi++
 	}
+	hi = txt.Before(text, hi) // not inside a character written with several
 	before := []rune(strings.Join(strings.Fields(txt.Clean(text[lo:at])), " "))
 	found := strings.Join(strings.Fields(txt.Clean(text[at:min(at+n, len(text))])), " ")
 	after := []rune(strings.Join(strings.Fields(txt.Clean(text[min(at+n, len(text)):hi])), " "))
@@ -716,10 +717,14 @@ func snippet(text string, at, n int) string {
 		head = "…"
 	}
 	if len(after) > snippetRadius {
-		after, tail = after[:snippetRadius], "…"
+		after, tail = after[:txt.Cut(after, snippetRadius)], "…"
 	} else if hi < len(text) {
 		tail = "…"
 	}
+	// The window opens and closes where its bytes fall, which may be inside a character
+	// written with several: what is left of that character at the start is left out with
+	// the rest, and at the end the whole character is left to the …
+	before = txt.Whole(before)
 	sep1, sep2 := "", ""
 	if at > 0 && isSpace(text[at-1]) {
 		sep1 = " "

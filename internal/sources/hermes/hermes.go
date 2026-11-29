@@ -10,6 +10,10 @@
 // read — it is the older, complete record — and otherwise the database is; what the
 // session row says about the session (its title, directory, branch, totals) is used
 // either way.
+//
+// A named profile is a home of its own under <home>/profiles/<name>/: Hermes moves
+// HERMES_HOME there when it is started with -p <name>, and keeps that profile's sessions
+// in its state.db alone. Every profile's are read, beside the default home's.
 package hermes
 
 import (
@@ -18,11 +22,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -46,24 +53,42 @@ var Spec = sources.Spec{
 		return filepath.Join(env.Home, ".hermes")
 	},
 	Open: func(location string) sources.Source {
-		return &Source{home: location, db: filepath.Join(location, "state.db"),
-			index: jsonmap.At(filepath.Join(location, "sessions"))}
+		s := &Source{home: location}
+		s.find()
+		return s
 	},
 	// The store is a database and a directory beside it: no one path relocates it
 	Movable: false,
 	Resume:  "hermes --resume",
+	// Hermes reopens a session in the home it is started in: one of a profile's only when
+	// the profile is named
+	ResumeStore: func(path string) []string {
+		if name := profileOf(homeOf(path)); name != "" {
+			return []string{"-p", name}
+		}
+		return nil
+	},
 	// 3: the row that closes a failed turn is the error its turn ended on, not a reply
 	// 4: what Hermes writes in the user's seat of its own opens no turn
 	Reads: 4,
-	Store: "~/.hermes/state.db (or ~/.hermes/sessions/sessions.json + <id>.jsonl)",
+	Store: "~/.hermes/state.db (or ~/.hermes/sessions/sessions.json + <id>.jsonl), and the same of each profile under ~/.hermes/profiles/<name>/",
 }
 
-// Source is one Hermes home.
+// Source is one Hermes home: its own store, and each named profile's.
 type Source struct {
-	home  string
-	db    string
-	index *jsonmap.Index
-	list  kit.Snapshot[[]listed]
+	home   string
+	mu     sync.Mutex
+	known  []*store // every store found so far, each with what it remembers of its database
+	stores []*store // those there now: the home's own first
+}
+
+// store is one home's sessions: the database, and the older index beside it. profile is
+// the name Hermes knows the home by, "" for the one it is started in by default.
+type store struct {
+	profile string
+	db      string
+	index   *jsonmap.Index
+	list    kit.Snapshot[[]listed]
 }
 
 // listed is one session of the database, as a scan needs it.
@@ -75,21 +100,158 @@ type listed struct {
 
 func (s *Source) Location() string { return s.home }
 
-// Exists: either store is enough. Newer Hermes writes no sessions.json at all.
-func (s *Source) Exists() bool { return kit.Exists(s.db) || s.index.Exists() }
+// each is the stores there now.
+func (s *Source) each() []*store {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stores
+}
 
-// Scan lists every session once: those of the database, and those only the index knows
-// that have a transcript to read.
+// Exists: any store is enough, the home's or a profile's. Newer Hermes writes no
+// sessions.json at all. A home with no store of its own may have got a profile's since it
+// was last looked at.
+func (s *Source) Exists() bool {
+	if s.any() {
+		return true
+	}
+	s.find()
+	return s.any()
+}
+
+func (s *Source) any() bool {
+	for _, st := range s.each() {
+		if st.exists() {
+			return true
+		}
+	}
+	return false
+}
+
+func (st *store) exists() bool { return kit.Exists(st.db) || st.index.Exists() }
+
+// find is the home's own store and each profile's, and runs again at every scan: Hermes
+// makes a profile whenever it is started with a name it has not seen, and its sessions
+// are listed from the next scan on. A profile is a directory under <home>/profiles that
+// is not hidden and holds a store.
+func (s *Source) find() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stores = s.stores[:0]
+	s.add(s.home, profileOf(s.home), true)
+	entries, _ := os.ReadDir(filepath.Join(s.home, "profiles"))
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		dir := filepath.Join(s.home, "profiles", e.Name())
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			s.add(dir, e.Name(), false)
+		}
+	}
+}
+
+// add is the store of the home dir, which Hermes knows by profile: the one found there
+// before, where there was one, so that what it remembers of its database is kept. The
+// home's own is kept even where it is not there yet, to answer for a session nothing else
+// knows.
+func (s *Source) add(dir, profile string, anyway bool) {
+	db := filepath.Join(dir, "state.db")
+	var st *store
+	for _, k := range s.known {
+		if k.db == db {
+			st = k
+			break
+		}
+	}
+	if st == nil {
+		st = &store{profile: profile, db: db, index: jsonmap.At(filepath.Join(dir, "sessions"))}
+		s.known = append(s.known, st)
+	}
+	if anyway || st.exists() {
+		s.stores = append(s.stores, st)
+	}
+}
+
+// profileOf is the name Hermes knows a home by: the directory's own, where it is one of a
+// root's profiles — <root>/profiles/work is the home when Hermes is started with -p work,
+// and HERMES_HOME may point at it — and none where it is the default home, which needs no
+// name. It is told as Hermes tells it (hermes_constants.named_profile_home): the directory
+// above is named profiles, the one above that is a Hermes home — .hermes, or one holding
+// what Hermes makes first — and the name is one Hermes gives a profile. A directory that
+// merely sits under one named profiles is no profile.
+func profileOf(home string) string {
+	name, profiles := filepath.Base(home), filepath.Dir(home)
+	root := filepath.Dir(profiles)
+	if filepath.Base(profiles) != "profiles" || !profileName(name) {
+		return ""
+	}
+	if filepath.Base(root) == ".hermes" {
+		return name
+	}
+	for _, marker := range []string{"config.yaml", ".env", "state.db"} {
+		if kit.Exists(filepath.Join(root, marker)) {
+			return name
+		}
+	}
+	return ""
+}
+
+// profileName says whether name is one Hermes gives a profile: a lowercase letter or a digit,
+// then lowercase letters, digits, dashes and underscores, to sixty-four characters.
+func profileName(name string) bool {
+	if name == "" || len(name) > 64 {
+		return false
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '_':
+		default:
+			return false
+		}
+	}
+	return name[0] != '-' && name[0] != '_'
+}
+
+// homeOf is the home a session's path is in, as this adapter sets the path: its database,
+// or a transcript in the sessions directory beside it.
+func homeOf(path string) string {
+	if filepath.Base(filepath.Dir(path)) == "sessions" {
+		return filepath.Dir(filepath.Dir(path))
+	}
+	return filepath.Dir(path)
+}
+
+// Scan lists every session once: those of the home's database, and those only its index
+// knows that have a transcript to read — and the same of each profile. A store that cannot
+// be read is the error, and the sessions of the others are listed all the same.
 func (s *Source) Scan(ctx context.Context) ([]sources.Ref, error) {
-	entries, indexErr := s.index.Entries()
+	s.find()
+	var refs []sources.Ref
+	var err error
+	for _, st := range s.each() {
+		more, why := st.scan(ctx)
+		refs = append(refs, more...)
+		if why != nil && err == nil {
+			if st.profile != "" {
+				why = fmt.Errorf("profile %s: %w", st.profile, why)
+			}
+			err = why
+		}
+	}
+	return refs, err
+}
+
+// scan is Scan for one home.
+func (st *store) scan(ctx context.Context) ([]sources.Ref, error) {
+	entries, indexErr := st.index.Entries()
 	byID := make(map[string]jsonmap.Entry, len(entries))
 	for _, e := range entries {
 		byID[e.ID] = e
 	}
 	var refs []sources.Ref
 	inDB := map[string]bool{}
-	if kit.Exists(s.db) {
-		rows, err := s.list.Load(s.db, func() ([]listed, error) { return s.listDB(ctx) })
+	if kit.Exists(st.db) {
+		rows, err := st.list.Load(st.db, func() ([]listed, error) { return st.listDB(ctx) })
 		if err != nil {
 			// A database that cannot be read is not an empty one — and the failure looks
 			// exactly like a Hermes with no sessions in it
@@ -100,12 +262,12 @@ func (s *Source) Scan(ctx context.Context) ([]sources.Ref, error) {
 			if e, ok := byID[row.id]; ok && e.File != "" {
 				// The transcript file is what is read; the stamp still moves with the
 				// session's row, where its title and totals are
-				ref := s.index.Ref(e)
+				ref := st.index.Ref(e)
 				ref.Stamp += ";" + row.stamp
 				refs = append(refs, ref)
 				continue
 			}
-			refs = append(refs, sources.Ref{Key: s.db + "#" + row.id, Stamp: row.stamp, ModTime: row.at})
+			refs = append(refs, sources.Ref{Key: st.db + "#" + row.id, Stamp: row.stamp, ModTime: row.at})
 		}
 	} else if indexErr != nil {
 		return nil, indexErr
@@ -113,19 +275,19 @@ func (s *Source) Scan(ctx context.Context) ([]sources.Ref, error) {
 	for _, e := range entries {
 		// A record with neither a row nor a file names a session with nothing to read
 		if !inDB[e.ID] && e.File != "" {
-			refs = append(refs, s.index.Ref(e))
+			refs = append(refs, st.index.Ref(e))
 		}
 	}
 	return refs, nil
 }
 
-// listDB lists the database's sessions with one query. Each session's stamp is built from
+// listDB lists the home's database's sessions with one query. Each session's stamp is built from
 // what its own rows say about change — its newest message, how many it has, when it
 // ended, and the fields the list shows — so a message in one session leaves every other
 // session's stamp where it was.
-func (s *Source) listDB(ctx context.Context) ([]listed, error) {
+func (st *store) listDB(ctx context.Context) ([]listed, error) {
 	var out []listed
-	err := kit.ReadDB(ctx, s.db, func(db *sql.DB) error {
+	err := kit.ReadDB(ctx, st.db, func(db *sql.DB) error {
 		out = out[:0]
 		cols, err := kit.Columns(db, "sessions")
 		if err != nil {
@@ -213,15 +375,36 @@ func number(v any) float64 {
 }
 
 // Read parses one session: from its transcript file when it has one, from the database
-// otherwise.
+// otherwise — in the home, or in the profile it is in.
 func (s *Source) Read(ctx context.Context, ref sources.Ref, w *transcript.Writer) error {
+	stores := s.each()
+	for _, st := range stores {
+		if st.holds(ref.Key) {
+			return st.read(ctx, ref, w)
+		}
+	}
+	return stores[0].read(ctx, ref, w) // the home answers for a session nothing knows
+}
+
+// holds says whether a session's key is one of the store's: a row of its database, or a
+// transcript file its index knows.
+func (st *store) holds(key string) bool {
+	if strings.HasPrefix(key, st.db+"#") {
+		return true
+	}
+	_, ok := st.index.ByFile(key)
+	return ok
+}
+
+// read is Read for one home.
+func (st *store) read(ctx context.Context, ref sources.Ref, w *transcript.Writer) error {
 	// The session id is what follows the database's path and a #: the home's path may
 	// hold a # of its own, and so may an id
-	if id, ok := strings.CutPrefix(ref.Key, s.db+"#"); ok {
-		w.S.ID, w.S.Path = id, s.db
+	if id, ok := strings.CutPrefix(ref.Key, st.db+"#"); ok {
+		w.S.ID, w.S.Path = id, st.db
 		var msgs []transcript.Message
 		var unread []string
-		err := kit.ReadDB(ctx, s.db, func(db *sql.DB) error {
+		err := kit.ReadDB(ctx, st.db, func(db *sql.DB) error {
 			// A read that met a write in flight is run again: what the first try gathered
 			// is dropped, and nothing reaches the writer until one has finished
 			msgs, unread = msgs[:0], unread[:0]
@@ -249,7 +432,7 @@ func (s *Source) Read(ctx context.Context, ref sources.Ref, w *transcript.Writer
 
 	// A transcript file, and what the index — and the database, when the session is there
 	// too — says about it
-	entry, _ := s.index.ByFile(ref.Key)
+	entry, _ := st.index.ByFile(ref.Key)
 	w.S.Path = ref.Key
 	w.S.ID = kit.First(entry.ID, strings.TrimSuffix(filepath.Base(ref.Key), ".jsonl"))
 	if entry.Info != nil {
@@ -267,8 +450,8 @@ func (s *Source) Read(ctx context.Context, ref sources.Ref, w *transcript.Writer
 			w.S.Recorded = &model.Recorded{Usage: &u, CostUSD: cost}
 		}
 	}
-	if kit.Exists(s.db) {
-		_ = kit.ReadDB(ctx, s.db, func(db *sql.DB) error {
+	if kit.Exists(st.db) {
+		_ = kit.ReadDB(ctx, st.db, func(db *sql.DB) error {
 			_, err := sessionRow(ctx, db, w.S.ID, &w.S)
 			return err
 		})

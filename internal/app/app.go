@@ -481,10 +481,30 @@ func ResumeThere(s *index.Session) string {
 	return resumeLine(s, windows)
 }
 
+// resumeWords is the CLI, what it is told about the session's store (sources.Spec.ResumeStore),
+// and the rest of the command that reopens the session — hermes, -p work, --resume — without
+// the session's id.
+func resumeWords(spec sources.Spec, s *index.Session) (cli string, store []string, rest string) {
+	cli, rest, _ = strings.Cut(spec.Resume, " ")
+	if spec.ResumeStore != nil {
+		store = spec.ResumeStore(s.Path)
+	}
+	return cli, store, rest
+}
+
 // resumeLine is the command that reopens a session, for a shell on Windows or not.
 func resumeLine(s *index.Session, windows bool) string {
 	spec, _ := catalog.Spec(s.Source)
-	cmd := spec.Resume + " " + quoteArg(resumeID(spec, s.ID), windows) // a spec's words are plain: see ResumeArgs
+	cli, store, rest := resumeWords(spec, s)
+	// a spec's words are plain: see ResumeArgs. A profile's name is a directory's, and is quoted
+	cmd := cli
+	for _, word := range store {
+		cmd += " " + quoteArg(word, windows)
+	}
+	if rest != "" {
+		cmd += " " + rest
+	}
+	cmd += " " + quoteArg(resumeID(spec, s.ID), windows)
 	if isAbsolute(s.Cwd) {
 		cd := "cd "
 		if windows {
@@ -503,7 +523,11 @@ func ResumeArgs(s *index.Session) (dir string, argv []string) {
 		return "", nil
 	}
 	spec, _ := catalog.Spec(s.Source)
-	argv = append(strings.Fields(spec.Resume), resumeID(spec, s.ID))
+	cli, store, rest := resumeWords(spec, s)
+	argv = append(argv, cli)
+	argv = append(argv, store...)
+	argv = append(argv, strings.Fields(rest)...)
+	argv = append(argv, resumeID(spec, s.ID))
 	if isAbsolute(s.Cwd) {
 		dir = s.Cwd
 	}

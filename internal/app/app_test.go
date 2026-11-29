@@ -231,6 +231,22 @@ func TestAResumeNeedsItsDirectoryWhereTheCLIDoes(t *testing.T) {
 // A session read from a store added by name is not in its CLI's store here, where the CLI
 // looks for it: there is no command for this machine, and the one for the machine it came
 // from is given as that — in that machine's shell, as its paths say.
+// A session of a Hermes profile is reopened with the profile named: Hermes looks in its
+// default home otherwise, where the session is not.
+func TestASessionOfAHermesProfileIsReopenedInIt(t *testing.T) {
+	home := index.Session{Session: model.Session{Source: "hermes", ID: "h-1", Path: "/home/u/.hermes/state.db"}}
+	if got := app.Resume(&home); got != "hermes --resume h-1" {
+		t.Errorf("a session of the default home = %q", got)
+	}
+	profile := index.Session{Session: model.Session{Source: "hermes", ID: "h-1", Path: "/home/u/.hermes/profiles/work/state.db", Cwd: "/w"}}
+	if got := app.Resume(&profile); got != "cd /w && hermes -p work --resume h-1" {
+		t.Errorf("a session of a profile = %q", got)
+	}
+	if _, argv := app.ResumeArgs(&profile); strings.Join(argv, " ") != "hermes -p work --resume h-1" {
+		t.Errorf("argv = %q", argv)
+	}
+}
+
 func TestASessionFromAStoreAddedByNameResumesWhereItCameFrom(t *testing.T) {
 	box := index.Session{Session: model.Session{Source: "claude@box2", Agent: "claude", ID: "c-1", Cwd: "/w/qa"}}
 	if got := app.Resume(&box); got != "" {

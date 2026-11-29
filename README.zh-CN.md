@@ -287,7 +287,7 @@ LANGFUSE_PUBLIC_KEY=… LANGFUSE_SECRET_KEY=… asq otel --content asks --every 
 | `antigravity` | Antigravity | `~/.gemini/antigravity-cli`、`~/.gemini/antigravity` |
 | `pi` | Pi | `~/.pi/agent/sessions` |
 | `dsh` | DeepSeek Harness | `~/.dsh/sessions` |
-| `hermes` | Hermes | `~/.hermes/state.db` |
+| `hermes` | Hermes | `~/.hermes/state.db`，以及 `profiles/` 下每个 profile 自己的 |
 | `openclaw` | OpenClaw | `~/.openclaw/agents` |
 | `copilot` | GitHub Copilot CLI | `~/.copilot/session-state` |
 

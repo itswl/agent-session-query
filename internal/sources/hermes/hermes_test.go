@@ -529,6 +529,139 @@ func TestTranscriptFilesAndTheIndex(t *testing.T) {
 	}
 }
 
+// profileHome makes the home of a profile of dir, under dir/profiles/name.
+func profileHome(t *testing.T, dir, name string) string {
+	t.Helper()
+	home := filepath.Join(dir, "profiles", name)
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+// A named profile is a home of its own under <home>/profiles, and keeps its sessions in its
+// state.db alone: started with -p work, Hermes saw none but that one. Every profile's
+// sessions are listed beside the home's own and read from its own store — the same id in
+// both is two sessions — a profile made while asq runs is seen at the next scan, and one
+// that cannot be read is named without keeping the others out.
+func TestNamedProfilesAreRead(t *testing.T) {
+	src, dir := home(t, schema,
+		`INSERT INTO sessions (id, source, started_at, title) VALUES ('s1', 'tui', 1790000000, 'In the default home')`,
+		msg("s1", "user", "fix the build", 1790000001, ""),
+		msg("s1", "assistant", "Fixed.", 1790000002, ""),
+	)
+	work := profileHome(t, dir, "work")
+	exec(t, filepath.Join(work, "state.db"), schema,
+		`INSERT INTO sessions (id, source, started_at, title) VALUES ('s1', 'tui', 1790000000, 'In the work profile')`,
+		msg("s1", "user", "deploy the branch", 1790000001, ""),
+		msg("s1", "assistant", "Deployed.", 1790000002, ""),
+	)
+	// The profile's older layout beside its database: a transcript only its index knows
+	sourcetest.Write(t, filepath.Join(work, "sessions", "sessions.json"), map[string]any{
+		"agent:main:f1": map[string]any{"session_id": "f1", "display_name": "Only a file, in the profile"},
+	})
+	sourcetest.Write(t, filepath.Join(work, "sessions", "f1.jsonl"),
+		map[string]any{"role": "user", "content": "from the older layout", "timestamp": "2026-09-20T10:00:01"},
+		map[string]any{"role": "assistant", "content": "read from the profile's file", "timestamp": "2026-09-20T10:00:02"})
+	// Not profiles: a hidden directory with a database in it, and one with nothing
+	exec(t, filepath.Join(profileHome(t, dir, ".scratch"), "state.db"), schema,
+		`INSERT INTO sessions (id, source, started_at) VALUES ('hidden', 'tui', 1790000000)`)
+	if err := os.MkdirAll(filepath.Join(dir, "profiles", "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if src.Location() != dir {
+		t.Errorf("location = %s: the home, whatever profiles are under it", src.Location())
+	}
+	all := sourcetest.All(t, src)
+	sourcetest.NothingUnread(t, all...)
+	byPath := map[string]sourcetest.Session{}
+	for _, s := range all {
+		byPath[s.Session.Path] = s
+	}
+	if len(all) != 3 {
+		t.Fatalf("sessions = %d: the home's, the profile's, and the profile's file; not the hidden directory's", len(all))
+	}
+	own := byPath[filepath.Join(dir, "state.db")]
+	inProfile := byPath[filepath.Join(work, "state.db")]
+	file := byPath[filepath.Join(work, "sessions", "f1.jsonl")]
+	if own.Session.Title != "In the default home" || own.Turn(t, 1).Ask != "fix the build" {
+		t.Errorf("the home's session = %+v, asks %q", own.Session, own.Turn(t, 1).Ask)
+	}
+	if inProfile.Session.Title != "In the work profile" || inProfile.Turn(t, 1).Ask != "deploy the branch" {
+		t.Errorf("the profile's session = %+v, asks %q", inProfile.Session, inProfile.Turn(t, 1).Ask)
+	}
+	if file.Session.Title != "Only a file, in the profile" || file.Turn(t, 1).Answer != "read from the profile's file" {
+		t.Errorf("the profile's file = %+v", file.Session)
+	}
+
+	// A profile made while asq runs: its sessions are listed from the next scan on
+	refs, err := src.Scan(context.Background())
+	if err != nil || len(refs) != 3 {
+		t.Fatalf("scan = %d sessions, %v", len(refs), err)
+	}
+	late := profileHome(t, dir, "late")
+	exec(t, filepath.Join(late, "state.db"), schema,
+		`INSERT INTO sessions (id, source, started_at) VALUES ('l1', 'tui', 1790000000)`,
+		msg("l1", "user", "a late profile", 1790000001, ""),
+	)
+	if refs, err = src.Scan(context.Background()); err != nil || len(refs) != 4 {
+		t.Fatalf("scan after a profile was made = %d sessions, %v", len(refs), err)
+	}
+
+	// A profile whose database cannot be read is said so, and the rest is listed all the same
+	exec(t, filepath.Join(profileHome(t, dir, "broken"), "state.db"), `CREATE TABLE sessions (name TEXT)`, `CREATE TABLE messages (x TEXT)`)
+	if refs, err = src.Scan(context.Background()); err == nil || !strings.Contains(err.Error(), "profile broken") || len(refs) != 4 {
+		t.Errorf("scan with a broken profile = %d sessions, %v: the four readable ones and an error naming it", len(refs), err)
+	}
+}
+
+// A home that is itself a profile — HERMES_HOME points at ~/.hermes/profiles/work — is read
+// alone, as before, and its sessions reopen with the profile named; the command for one of
+// the default home's names none. A directory that merely sits under one named profiles is
+// no profile, as Hermes tells it.
+func TestAHomeThatIsAProfileAndTheCommandThatReopensItsSessions(t *testing.T) {
+	userHome, _ := os.UserHomeDir()
+	empty, dir := home(t)
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("model: default\n"), 0o644); err != nil { // what Hermes makes first
+		t.Fatal(err)
+	}
+	if empty.Exists() {
+		t.Error("an empty home is no store")
+	}
+	work := profileHome(t, dir, "work")
+	exec(t, filepath.Join(work, "state.db"), schema,
+		`INSERT INTO sessions (id, source, started_at) VALUES ('s1', 'tui', 1790000000)`,
+		msg("s1", "user", "in the profile alone", 1790000001, ""),
+	)
+	if !empty.Exists() {
+		t.Error("a home with no store of its own has one in a profile")
+	}
+	profile := Spec.Open(work)
+	if got := sourcetest.One(t, profile); got.Session.Path != filepath.Join(work, "state.db") || got.Turn(t, 1).Ask != "in the profile alone" {
+		t.Errorf("the profile as a home = %+v", got.Session)
+	}
+	db := filepath.Join(work, "state.db")
+	for _, c := range []struct {
+		path string
+		want string
+	}{
+		{db, "-p work"},
+		{filepath.Join(work, "sessions", "s1.jsonl"), "-p work"},
+		{filepath.Join(dir, "state.db"), ""},
+		{filepath.Join(dir, "sessions", "s1.jsonl"), ""},
+		{filepath.Join(dir, "profiles", "Work", "state.db"), ""}, // not a name Hermes gives a profile
+		{"/srv/profiles/backups/state.db", ""},                   // under a directory named profiles, not a Hermes root
+		{"/srv/hermes/profiles/backups/sessions", ""},            // a directory of the home, not its database
+		{"/root-with-nothing/profiles/work/state.db", ""},
+		{filepath.Join(userHome, ".hermes", "profiles", "work", "state.db"), "-p work"}, // the classic layout needs no marker
+	} {
+		if got := Spec.ResumeStore(c.path); strings.Join(got, " ") != c.want {
+			t.Errorf("ResumeStore(%s) = %q, want %q", c.path, got, c.want)
+		}
+	}
+}
+
 func TestLocate(t *testing.T) {
 	if got := Spec.Locate(sourcetest.Env("/home/u")); got != filepath.Join("/home/u", ".hermes") {
 		t.Errorf("default = %s", got)

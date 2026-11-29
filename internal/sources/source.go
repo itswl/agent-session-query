@@ -94,6 +94,13 @@ type Spec struct {
 	// when it takes the session's own. Codex reopens a reverted thread's later rollout,
 	// which its adapter names <thread>_<rollout>, by the thread's.
 	ResumeID func(id string) string
+	// ResumeStore is what the CLI is told about the store a session was read from, where
+	// the CLI keeps several and its command finds a session only in the one it is started
+	// in: Hermes reopens a session in its default home, and in a profile's only when the
+	// profile is named (hermes -p work --resume <id>). path is the session's own, as its
+	// adapter set it. The words go after the CLI's name, and before the rest of Resume.
+	// nil when the one command finds every session.
+	ResumeStore func(path string) []string
 	// Store is the layout in one line, for the documentation the program prints.
 	Store string
 	// Retention is what the CLI deletes of its own history without being asked, in one

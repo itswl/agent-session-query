@@ -322,7 +322,7 @@ conversation is sent** — `--content asks` or `all` opts in. → [Telemetry](do
 | `antigravity` | Antigravity | `~/.gemini/antigravity-cli`, `~/.gemini/antigravity` |
 | `pi` | Pi | `~/.pi/agent/sessions` |
 | `dsh` | DeepSeek Harness | `~/.dsh/sessions` |
-| `hermes` | Hermes | `~/.hermes/state.db` |
+| `hermes` | Hermes | `~/.hermes/state.db`, and each profile's under `profiles/` |
 | `openclaw` | OpenClaw | `~/.openclaw/agents` |
 | `copilot` | GitHub Copilot CLI | `~/.copilot/session-state` |
 

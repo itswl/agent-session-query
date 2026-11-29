@@ -13,7 +13,7 @@ whether each reads, and how far back each goes.
 | `antigravity` | Antigravity | `~/.gemini/antigravity-cli/brain` (the `agy` CLI) and `~/.gemini/antigravity/brain` (the IDE) | — | `agy --conversation` |
 | `pi` | Pi | `~/.pi/agent/sessions` | `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR` | `pi --session` |
 | `dsh` | DeepSeek Harness | `~/.dsh/sessions` | `DSH_HOME` | — |
-| `hermes` | Hermes | `~/.hermes/state.db` (and the older `sessions/`) | `HERMES_HOME` | `hermes --resume` |
+| `hermes` | Hermes | `~/.hermes/state.db` (and the older `sessions/`, and the same of each profile under `profiles/`) | `HERMES_HOME` | `hermes --resume` |
 | `openclaw` | OpenClaw | `~/.openclaw/agents` | `OPENCLAW_STATE_DIR` | — |
 | `copilot` | GitHub Copilot CLI | `~/.copilot/session-state` | `COPILOT_HOME` | `copilot --resume` |
 
@@ -176,6 +176,10 @@ after a crash, its nudges and bracketed `[System: …]` notes are context; a mod
 `model_change`; words sent with `/steer` are a prompt typed while the agent worked, without
 Hermes's markers; a message the safety filter refused is the turn's ask, ended on the refusal
 as its `error`. A silence marker (`[SILENT]`) answering one of Hermes's notices is no answer.
+A named profile — started with `hermes -p work` — is a home of its own under
+`~/.hermes/profiles/work/`, with a `state.db` of its own: its sessions are read beside the
+default home's, and the command that reopens one of them names the profile,
+`hermes -p work --resume <id>`.
 
 **OpenClaw** — per-agent SQLite databases, and the older `sessions.json` layout. A large event
 is stored compressed and read all the same. Every counter a response carries is read as what it

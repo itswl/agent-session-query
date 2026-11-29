@@ -123,6 +123,14 @@ export function formsIn(words, hit) {
   return forms.length ? [...new Set([...words, ...forms])].sort((a, b) => b.length - a.length) : words;
 }
 
+// placeOf is where a search's hit opens its turn: at the first step its words are in, past
+// the ask — which the turn shows whole — where the turn's steps are opened to show it. A hit
+// in the ask, or in the session's title, is in no step, and opens the turn as it stands.
+export const placeOf = (hit) => {
+  const m = (hit.matches || []).find((x) => x.kind !== 'prompt' && x.kind !== 'title');
+  return m ? `${hit.turn}.${m.seq}` : String(hit.turn);
+};
+
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+');
 
 export function highlight(text, words) {

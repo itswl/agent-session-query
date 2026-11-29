@@ -1,76 +1,76 @@
 // One session as a timeline of turns. Only the outline is fetched up front — a session can
 // be megabytes — and a turn's steps are fetched when it is opened.
+//
+// The reader is told where it is three ways: by the bar that stays at the top, which names
+// the session and where its agent stands; by the outline of its turns on a wide screen, or
+// the strip that draws them on any other; and by the line down the timeline, whose nodes
+// say how each turn ended.
 
-import { h, icon, mark, time, copyButton, clamp, skeleton, errorBox, empty, fact, dropdown, fill, reducedMotion } from '../dom.js';
+import { h, icon, mark, time, copyButton, copyText, clamp, skeleton, errorBox, empty, fact, menu, modal, panel, fill, reducedMotion, lamp, kindIcon } from '../dom.js';
 import { api, qs, sessionApi, sessionHref, isAbort } from '../api.js';
 import { go, savedY, back } from '../router.js';
 import { coalesce } from '../live.js';
-import { md, needles, highlight, formsIn } from '../md.js';
+import { md, needles, highlight, formsIn, placeOf } from '../md.js';
 import { steps, text, pictures } from './steps.js';
 import * as f from '../format.js';
 import { standing } from '../standing.js';
+import { laneOf, labelOf } from '../board.js';
 
 const titleOf = (s) => s.title || f.firstLine(s.lastAsk, 120) || 'Untitled session';
 const sigOf = (t, at) => [t.endedAt, t.lastAt, t.steps, t.tools, t.failures, t.passedLater, t.interrupted, t.error, at, t.ask?.length, t.answer?.length, f.totalTokens(t.usage)].join('|');
 const atBottom = () => innerHeight + scrollY >= document.documentElement.scrollHeight - 120;
 const behavior = () => (reducedMotion() ? 'auto' : 'smooth');
-// A phone: the bar scrolls away, and the session keeps a row of its own at the top
-const narrow = matchMedia('(max-width: 720px)');
 const fine = matchMedia('(pointer: fine)');
+// The outline of turns stands beside the timeline from this width; narrower, the strip
+// stands in for it — and does on any width for a session too long to list
+const wide = matchMedia('(min-width: 1180px)');
+const OUTLINE_MAX = 300;
 const FOUND = 100; // the turns a find asks for at a time: the most a search answers
-const kindOf = (m) => (m.kind === 'tool' ? [m.tool || 'tool', m.part].filter(Boolean).join(' ') : m.kind);
-
 const MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'AltGraph']);
 
 export function mount(main, route, ctx) {
   const ref = route.args.join('/');
   const base = sessionApi(ref);
-  const v = { route, sess: null, agents: [], above: [], recs: [], byIndex: new Map(), cur: -1, follow: true, live: false, sheet: null, lastG: 0, count: '', countAt: 0, found: null, dockH: 0 };
+  const v = { route, sess: null, agents: [], above: [], recs: [], byIndex: new Map(), cur: -1, follow: true, live: false, lastG: 0, count: '', countAt: 0, found: null, dockH: 0, failedOnly: false, scrollY: 0 };
 
-  const crumbs = h('nav', { class: 'crumbs', 'aria-label': 'Where this session ran' });
-  const h1 = h('h1', { tabIndex: -1 }, ' ');
-  // On a phone the head is the title and the first facts, and the rest is behind Details
-  const info = h('div', { class: 's-info folded' }, skeleton(1, 'head'));
-  // Parts drawn apart, so that a live update redraws the figures without closing an open menu
-  const facts = h('div');
-  const details = h('div', { class: 's-details', id: 's-details' });
-  const actions = h('div', { class: 'actions' });
+  // ---- what stays at the top: the way back, the session, where its agent stands, and what
+  // can be done with it
+  const barTitle = h('span', { class: 'rbar-title' });
+  const barState = h('span', { class: 'rbar-state' });
+  const backBtn = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Back', title: 'Back to the list or report (Esc)', onclick: back }, icon('back'));
+  const findBtn = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Find in this session', title: 'Find in this session (f)', 'aria-expanded': 'false', 'aria-controls': 's-find', onclick: () => openFind() }, icon('search'));
+  const briefBtn = h('button', { type: 'button', class: 'btn', onclick: (e) => openBrief(e.currentTarget) }, icon('brief'), 'Brief');
   // Keep: a copy of the session in asq's own folder, which outlasts its CLI deleting it
   const keepBtn = h('button', { type: 'button', class: 'btn keep-btn', hidden: true, onclick: () => keepIt() });
-  const extra = h('div', { class: 's-extra' });
-  const notice = h('div');
-  const timeline = h('ol', { class: 'timeline', 'aria-label': 'Turns' });
-  const pill = h('button', { type: 'button', class: 'follow', hidden: true, 'aria-pressed': 'true' });
-  pill.addEventListener('click', () => {
-    v.follow = pill.dataset.mode !== 'on';
-    if (v.follow) scrollTo({ top: document.documentElement.scrollHeight, behavior: behavior() });
-    renderPill();
-  });
+  const moreBtn = menu(h('button', { type: 'button', class: 'icon-btn', title: 'More' }, icon('more', 'dots')), [
+    { head: 'Export' },
+    ...[['md', 'Markdown'], ['json', 'JSON'], ['jsonl', 'JSON Lines'], ['html', 'HTML page']].map(([fmt, label]) => ({ label, more: '.' + fmt, href: `${base}/export${qs({ format: fmt })}`, download: true })),
+    null,
+    { icon: 'copy', label: 'Copy the reference', run: () => copyText(v.sess?.ref || ref, 'Reference copied') },
+    { icon: 'terminal', label: 'Copy the resume command', run: () => copyText(v.sess?.resume || v.sess?.resumeThere || '', 'Resume command copied') },
+  ], { cls: 'rbar-menu', align: 'right', label: 'More' });
+  const bar = h('div', { class: 'rbar' }, backBtn, barState, barTitle, h('span', { class: 'rbar-room' }), findBtn, briefBtn, keepBtn, moreBtn);
 
-  // The row that stays at the top on a phone: the way back, the turn in view (a number
-  // typed there goes to that turn), the next failed turn, find, the top and the newest
+  // ---- the strip: every turn as a mark, as tall as the turn was long and in the colour of
+  // how it ended. A pointer on it goes to the turn beneath; the keys step.
+  const scrub = h('canvas', { class: 'scrub-canvas', 'aria-hidden': 'true' });
+  const scrubEl = h('div', { class: 'scrub', tabindex: '0', role: 'slider', 'aria-label': 'Turns of this session', 'aria-valuemin': '0' }, scrub);
   const where = h('input', { type: 'text', inputMode: 'numeric', enterKeyHint: 'go', autocomplete: 'off', spellcheck: false,
     'aria-label': 'The turn in view; type a number to go to that turn', title: 'The turn in view — type a number to go to that turn' });
   const whereOf = h('span', { class: 'where-of' });
   const failBtn = h('button', { type: 'button', class: 'icon-btn fail-next', hidden: true, 'aria-label': 'The next failed turn', title: 'The next failed turn (x)', onclick: () => toFailed(1) }, icon('alert'));
-  const findBtn = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Find in this session', title: 'Find in this session (f)', 'aria-expanded': 'false', 'aria-controls': 's-find', onclick: () => openFind() }, icon('search'));
-  const nav = h('nav', { class: 's-nav', 'aria-label': 'This session' },
-    h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Back', title: 'Back to the list or report (Esc)', onclick: back }, icon('back')),
+  const scrubRow = h('div', { class: 'scrub-row' }, scrubEl,
     h('label', { class: 'where' }, '#', where, whereOf),
-    h('span', { class: 's-nav-end' }, failBtn, findBtn,
+    h('span', { class: 'scrub-tools' }, failBtn,
       h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'To the top', title: 'To the top (g g)', onclick: () => toTop() }, icon('up')),
-      h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'To the newest turn', title: 'To the newest turn', onclick: () => v.recs.length && jump(v.recs.length - 1) }, icon('down'))));
-  where.addEventListener('focus', () => { v.whereWas = where.value; where.select(); });
-  where.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); where.blur(); }
-    if (e.key === 'Escape') { e.preventDefault(); where.value = v.whereWas; where.blur(); }
-  });
-  // A phone's number pad may have no key to send it: putting the keyboard away does
-  where.addEventListener('change', () => {
-    const n = parseInt(where.value, 10);
-    if (n >= 0) toTurn(n);
-  });
-  where.addEventListener('blur', () => renderWhere());
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'To the newest turn', title: 'To the newest turn', onclick: () => v.recs.length && jump(v.recs.length - 1, true) }, icon('down'))));
+
+  // ---- the outline: each turn by its number, its ask and how it ended
+  const outlineList = h('ol', { class: 'outline-list' });
+  const failedOnlyBtn = h('button', { type: 'button', class: 'seg-btn', 'aria-pressed': 'false', title: 'Only the turns with a failure still open, or that ended on an error',
+    onclick: () => { v.failedOnly = !v.failedOnly; layout(); } }, 'Failed only');
+  const outline = h('nav', { class: 'outline', 'aria-label': 'Turns of this session', hidden: true },
+    h('div', { class: 'outline-head' }, h('span', { class: 'outline-said' }), h('div', { class: 'seg-group' }, failedOnlyBtn)), outlineList);
 
   // Find in this session. The server searches every turn, opened or not — the browser's
   // own find sees only the steps of the turns that are open — and the turns it finds are
@@ -83,7 +83,7 @@ export function mount(main, route, ctx) {
     h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close the find', title: 'Close (Esc)', onclick: () => closeFind() }, icon('x')));
   const findList = h('div', { class: 'find-list', hidden: true });
   const finder = h('div', { class: 's-find', id: 's-find', hidden: true }, findBar, findList);
-  const dock = h('div', { class: 's-dock' }, nav, finder);
+  const dock = h('div', { class: 'dock' }, bar, scrubRow, finder);
   let typing = 0;
   findQ.addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(runFind, 250); });
   // The list comes back when the box is gone back to, or clicked while it has the focus
@@ -105,11 +105,52 @@ export function mount(main, route, ctx) {
   });
   const outside = (e) => { if (!finder.contains(e.target)) showList(false); };
 
-  const article = h('article', { class: 'session' }, dock, h('header', { class: 's-head' }, crumbs, h1, info), notice, timeline, pill);
+  // ---- the head: what the session is
+  const crumbs = h('nav', { class: 'crumbs', 'aria-label': 'Where this session ran' });
+  const h1 = h('h1', { tabIndex: -1 }, ' ');
+  const meta = h('div', { class: 's-meta dots' });
+  // A phone has room for the first line of facts and a row of what can be done; the rest
+  // is behind Details. A desk has all of it.
+  const detailsBody = h('div', { class: 's-details-body' });
+  const detailsHold = h('div', { class: 's-details', id: 's-details' }, detailsBody);
+  const detailsBtn = h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'dialog', onclick: () => openDetails() }, icon('chevron', 'chev'), 'Details');
+  const phoneBrief = h('button', { type: 'button', class: 'btn', onclick: (e) => openBrief(e.currentTarget) }, icon('brief'), 'Brief');
+  const phoneKeep = h('button', { type: 'button', class: 'btn keep-btn', hidden: true, onclick: () => keepIt() });
+  const extra = h('div', { class: 's-extra' });
+  const notice = h('div');
+  const timeline = h('ol', { class: 'timeline', 'aria-label': 'Turns' });
+  const article = h('article', { class: 'reader' }, dock, h('header', { class: 's-head' }, crumbs, h1, meta, h('div', { class: 's-actions' }, phoneBrief, phoneKeep, detailsBtn), detailsHold, extra),
+    notice, h('div', { class: 'reader-body' }, outline, h('div', { class: 'reader-main' }, timeline)));
   main.append(article);
+  // The pill that follows a session as it is written, or offers to
+  const pill = h('button', { type: 'button', class: 'follow', hidden: true, 'aria-pressed': 'true' });
+  pill.addEventListener('click', () => {
+    v.follow = pill.dataset.mode !== 'on';
+    if (v.follow) scrollTo({ top: document.documentElement.scrollHeight, behavior: behavior() });
+    renderPill();
+  });
+  article.append(pill);
   // A turn or a step gone to lands clear of what stays at the top
   const sized = new ResizeObserver(() => { syncDock(); renderWhere(); });
-  sized.observe(nav);
+  sized.observe(dock);
+  // The bar names the session once the page's own title has scrolled away
+  new IntersectionObserver(([e]) => article.classList.toggle('scrolled', !e.isIntersecting), { rootMargin: '-64px 0px 0px 0px' }).observe(h1);
+  const onWide = () => layout();
+  wide.addEventListener('change', onWide);
+  ctx.signal.addEventListener('abort', () => wide.removeEventListener('change', onWide));
+  document.addEventListener('themechange', drawScrub);
+
+  where.addEventListener('focus', () => { v.whereWas = where.value; where.select(); });
+  where.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); where.blur(); }
+    if (e.key === 'Escape') { e.preventDefault(); where.value = v.whereWas; where.blur(); }
+  });
+  // A phone's number pad may have no key to send it: putting the keyboard away does
+  where.addEventListener('change', () => {
+    const n = parseInt(where.value, 10);
+    if (n >= 0) toTurn(n);
+  });
+  where.addEventListener('blur', () => renderWhere());
 
   async function load() {
     timeline.replaceChildren(skeleton(4, 'turn'));
@@ -119,10 +160,10 @@ export function mount(main, route, ctx) {
       v.agents = d.agents || [];
       v.above = d.above || [];
       renderHead();
-      renderCrumbs();
       timeline.replaceChildren();
       for (const t of d.turns) addTurn(t);
       if (!d.turns.length) timeline.append(empty('This session holds no turns yet.'));
+      layout();
       renderPill();
       renderNav();
       await reach(v.route.hash, ctx.how === 'pop' ? savedY() : null);
@@ -130,7 +171,8 @@ export function mount(main, route, ctx) {
     } catch (e) {
       if (isAbort(e)) return;
       h1.textContent = e.status === 404 ? 'No such session' : 'This session could not be opened';
-      info.replaceChildren();
+      meta.replaceChildren();
+      scrubRow.hidden = true;
       timeline.replaceChildren(errorBox(e, e.status === 404 ? null : load));
     }
   }
@@ -139,38 +181,26 @@ export function mount(main, route, ctx) {
     const s = v.sess;
     const st = s.stats || {};
     const u = st.usage || {};
+    const lane = laneOf(s);
     document.title = titleOf(s) + ' · asq';
     h1.textContent = titleOf(s);
-    if (!actions.childElementCount) {
-      info.replaceChildren(facts, details, actions, extra);
-      actions.append(
-        h('button', { type: 'button', class: 'btn details-btn', 'aria-expanded': 'false', 'aria-controls': details.id, onclick(e) {
-          const open = info.classList.toggle('folded') === false;
-          e.currentTarget.setAttribute('aria-expanded', String(open));
-        } }, icon('chevron', 'chev'), 'Details'),
-        h('button', { type: 'button', class: 'btn', onclick: (e) => openBrief(e.currentTarget) }, icon('doc'), 'Brief'),
-        dropdown(
-          h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'true' }, icon('download'), 'Export'),
-          h('div', { class: 'menu' }, [['md', 'Markdown'], ['json', 'JSON'], ['jsonl', 'JSON Lines'], ['html', 'HTML page']].map(([fmt, label]) =>
-            h('a', { href: `${base}/export${qs({ format: fmt })}`, download: '' }, label, h('span', { class: 'dim' }, '.' + fmt))))),
-        h('button', { type: 'button', class: 'btn find-btn', 'aria-expanded': 'false', 'aria-controls': finder.id, title: 'Find in this session (f)', onclick: () => openFind() }, icon('search'), 'Find'),
-        keepBtn);
-    }
-    renderKeep();
-    fill(facts,
-      h('div', { class: 'meta dots' },
-        h('span', { class: 'store' }, mark(s.source, s.agent), s.source),
-        h('span', { class: 'ref' }, h('code', null, s.ref), copyButton(s.ref, 'Copy reference')),
-        s.cwd && h('a', { class: 'path', href: '/' + qs({ project: s.cwd }), title: s.cwd }, f.shortPath(s.cwd)),
-        s.branch && h('span', { class: 'branch' }, s.branch),
-        s.model && h('span', null, s.model),
-        s.version && h('span', { class: 'dim' }, 'v' + s.version),
-        s.archived && h('span', null, 'archived'),
-        s.kept === 'copy' && h('span', { title: 'Its CLI has deleted it: this is the copy asq kept' }, 'kept copy'),
-        // what a session waits on is a step of its latest turn, which its turns are counted to
-        standing(s, s.live?.seq && st.turns ? `#${st.turns}.${s.live.seq}` : null)));
-    fill(details,
-      h('div', { class: 'meta when' }, time(s.startedAt, 'stamp'), ' → ', time(s.updatedAt, 'stamp'), ' ', h('span', { class: 'dim' }, '(', time(s.updatedAt), ')')),
+    barTitle.textContent = titleOf(s);
+    // The bar says where the agent stands only while there is something to stand at: a
+    // session that is over has no lamp of its own there
+    const words = standing(s, s.live?.seq && st.turns ? `#${st.turns}.${s.live.seq}` : null);
+    fill(barState, words ? [lamp(lane, labelOf(lane)), words] : []);
+    fill(meta,
+      h('span', { class: 'store' }, mark(s.source, s.agent, lane), s.source),
+      s.cwd && h('a', { class: 'path', href: '/' + qs({ project: s.cwd }), title: s.cwd }, f.shortPath(s.cwd)),
+      s.branch && h('span', { class: 'branch' }, s.branch),
+      s.model && h('span', null, s.model),
+      s.version && h('span', { class: 'dim' }, 'v' + s.version),
+      s.archived && h('span', null, 'archived'),
+      s.kept === 'copy' && h('span', { title: 'Its CLI has deleted it: this is the copy asq kept' }, 'kept copy'),
+      // what a session waits on is a step of its latest turn, which its turns are counted to
+      standing(s, s.live?.seq && st.turns ? `#${st.turns}.${s.live.seq}` : null));
+    fill(detailsBody,
+      h('div', { class: 's-when' }, time(s.startedAt, 'stamp'), ' → ', time(s.updatedAt, 'stamp'), ' ', h('span', { class: 'dim' }, '(', time(s.updatedAt), ')')),
       h('dl', { class: 'totals' },
         fact('Turns', f.num(st.turns)),
         fact('Tool calls', f.num(st.tools)),
@@ -183,26 +213,39 @@ export function mount(main, route, ctx) {
       s.resume && h('div', { class: 'resume' }, h('code', null, s.resume), copyButton(s.resume, 'Copy the resume command')),
       // Read from a store added by name: the command is for the machine it came from
       !s.resume && s.resumeThere && h('div', { class: 'resume' }, h('span', { class: 'dim there' }, `Where ${s.source} came from`),
-        h('code', null, s.resumeThere), copyButton(s.resumeThere, `Copy the command that resumes it where ${s.source} came from`)));
+        h('code', null, s.resumeThere), copyButton(s.resumeThere, `Copy the command that resumes it where ${s.source} came from`)),
+      h('p', { class: 's-ref' }, h('span', { class: 'dim' }, 'Reference'), h('code', null, s.ref), copyButton(s.ref, 'Copy reference')));
     fill(extra,
       s.error && h('p', { class: 'notice warn' }, icon('alert'), h('span', null, 'This transcript could not be read whole: ', s.error)),
-      v.agents.length > 0 && agentsList(),
-    );
+      v.agents.length > 0 && agentsList());
+    renderKeep();
+    renderCrumbs();
   }
 
-  // The Keep button says whether the session is kept, and keeps it or stops. Kept as every
+  // Details are in the page on a desk and on a phone behind its button: the same nodes move
+  function openDetails() {
+    const closeBtn = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close' }, icon('x'));
+    const p = panel({ title: 'Details', sub: v.sess && titleOf(v.sess), actions: [closeBtn], body: detailsBody, id: 'details-title' });
+    const m = modal(p.el, { cls: 'sheet-modal', label: 'Details', opener: detailsBtn, onClose() { detailsHold.append(detailsBody); } });
+    closeBtn.addEventListener('click', m.close);
+  }
+
+  // The Keep buttons say whether the session is kept, and keep it or stop. Kept as every
   // session of its CLI is, it is kept whatever is pressed here, and says so instead
+  const keepBtns = [keepBtn, phoneKeep];
   function renderKeep() {
     const s = v.sess;
-    keepBtn.hidden = !s.keepable;
-    if (keepBtn.hidden) return;
+    if (!s) return;
     const on = s.kept === 'one' || s.kept === 'all';
-    keepBtn.setAttribute('aria-pressed', String(on));
-    keepBtn.disabled = s.kept === 'all';
-    keepBtn.title = s.kept === 'all' ? 'asq keeps a copy of every session of this CLI (asq keep --all)'
-      : on ? 'asq keeps a copy of this session, and its subagents: press to stop'
-      : 'Keep a copy of this session in asq\'s own folder, so that it stays when its CLI deletes it';
-    keepBtn.replaceChildren(icon('star', on ? 'filled' : ''), on ? 'Kept' : 'Keep');
+    for (const b of keepBtns) {
+      b.hidden = !s.keepable;
+      b.setAttribute('aria-pressed', String(on));
+      b.disabled = s.kept === 'all';
+      b.title = s.kept === 'all' ? 'asq keeps a copy of every session of this CLI (asq keep --all)'
+        : on ? 'asq keeps a copy of this session, and its subagents: press to stop'
+        : 'Keep a copy of this session in asq\'s own folder, so that it stays when its CLI deletes it';
+      b.replaceChildren(icon('keep', on ? 'filled' : ''), on ? 'Kept' : 'Keep');
+    }
   }
 
   // While the request is on its way the button is busy, not disabled: a disabled button
@@ -212,19 +255,21 @@ export function mount(main, route, ctx) {
     if (keeping) return;
     const on = v.sess.kept !== 'one';
     keeping = true;
-    keepBtn.setAttribute('aria-disabled', 'true');
+    for (const b of keepBtns) b.setAttribute('aria-disabled', 'true');
     try {
       const d = await api(`${base}/keep`, { method: 'POST', body: { keep: on }, signal: ctx.signal });
       v.sess = d.session;
       renderHead();
     } catch (e) {
       if (isAbort(e)) return;
-      keepBtn.title = e.message;
-      keepBtn.classList.add('failed');
-      setTimeout(() => keepBtn.classList.remove('failed'), 1500);
+      for (const b of keepBtns) {
+        b.title = e.message;
+        b.classList.add('failed');
+        setTimeout(() => b.classList.remove('failed'), 1500);
+      }
     } finally {
       keeping = false;
-      keepBtn.removeAttribute('aria-disabled');
+      for (const b of keepBtns) b.removeAttribute('aria-disabled');
     }
   }
 
@@ -271,6 +316,7 @@ export function mount(main, route, ctx) {
     const t = rec.t;
     const zero = t.index === 0;
     const [status, said, why] = f.turnStatus(t, atWork(t));
+    rec.status = status;
     const took = f.when(t.endedAt) - f.when(t.startedAt);
     rec.toggle = h('button', { type: 'button', class: 't-toggle', 'aria-expanded': String(rec.open), 'aria-controls': rec.stepsEl.id },
       icon('chevron', 'chev'), h('span', null, toggleLabel(rec)));
@@ -288,14 +334,14 @@ export function mount(main, route, ctx) {
     rec.el.dataset.status = status;
     fill(rec.el,
       h('div', { class: 't-head' },
-        h('a', { class: 't-num', href: '#' + t.index, title: 'Link to this turn' }, '#' + t.index),
+        h('a', { class: 't-num', href: '#' + t.index, title: 'Go to this turn; copy the address to link to it' }, '#' + t.index),
         zero ? h('span', { class: 't-zero' }, 'Before the first ask') : time(t.startedAt, 'clock'),
         took > 0 && h('span', { class: 't-dur', title: 'From the ask to the last thing the agent did' }, f.dur(took)),
         h('span', { class: 't-status', dataset: { status }, title: why || null }, status === 'fine' ? h('span', { class: 'sr' }, said) : said),
         rec.toggle),
       rec.askEl,
       (kinds.length || changed.length || tok) ? h('div', { class: 't-facts dots' },
-        kinds.map(([k, n]) => h('span', { title: f.plural(n, `${k} call`) }, `${k} ${n}`)),
+        kinds.map(([k, n]) => h('span', { class: 't-kind', title: f.plural(n, `${k} call`) }, icon(kindIcon(k)), `${k} ${n}`)),
         changed.length > 0 && h('span', null, h('button', { type: 'button', class: 'link-btn t-files-btn', 'aria-expanded': String(!!rec.filesOpen), 'aria-controls': 'files-' + t.index,
           onclick(e) {
             rec.filesOpen = !rec.filesOpen;
@@ -356,7 +402,9 @@ export function mount(main, route, ctx) {
     el.classList.add('flash');
   }
 
-  // reach brings a turn (#4) or a step (#4.31) into view, opening what holds it
+  // reach brings a turn (#4) or a step (#4.31) into view. A step named opens the turn's
+  // steps to show it; a turn named leaves them as they are — an answer is what is usually
+  // come for, and the steps hide it.
   async function reach(hash, y) {
     const hold = v.holdFocus;
     v.holdFocus = false;
@@ -367,7 +415,7 @@ export function mount(main, route, ctx) {
       return;
     }
     setCur(v.recs.indexOf(rec), false);
-    if (!rec.open || !rec.full) await setOpen(rec, true);
+    if (m[2] != null && !rec.open) await setOpen(rec, true);
     let el = null;
     if (m[2] != null) {
       const seq = +m[2];
@@ -386,20 +434,26 @@ export function mount(main, route, ctx) {
     flash(target);
   }
 
-  function setCur(i, scroll = true, how = behavior()) {
+  // setCur marks the turn the reader is at and brings it to the top of the view. The focus
+  // goes with it — except when the strip sent it there: the strip keeps the focus, so that
+  // the key after is its own too, and not the page's End, which is a scroll to the bottom
+  const far = (to) => Math.abs(to - scrollY) > 2 * innerHeight;
+
+  function setCur(i, scroll = true, how = behavior(), keep = false) {
+    if (!v.recs[i]) return;
     v.recs[v.cur]?.el.classList.remove('current');
     v.cur = i;
     const el = v.recs[i].el;
     el.classList.add('current');
     if (scroll) {
       el.scrollIntoView({ block: 'start', behavior: how });
-      el.focus({ preventScroll: true });
+      if (!keep) el.focus({ preventScroll: true });
     }
   }
 
-  // The line a turn is in view below: under the bar, and under what stays at the top of
-  // the session with it
-  const line = () => Math.max(60, dock.getBoundingClientRect().top + v.dockH + 8);
+  // The line a turn is in view below: under the bar, and under what stays at the top of the
+  // session with it
+  const line = () => Math.max(56, dock.getBoundingClientRect().top + v.dockH + 8);
 
   // The turn a key acts on: the one moved to last, while it is on screen; else the first in
   // view. The turns stand in order down the page, so the first in view is looked for by halves.
@@ -426,13 +480,14 @@ export function mount(main, route, ctx) {
 
   // jump goes to a turn further off than the next, and marks where it landed. Far off, it
   // goes at once: gliding over a long session takes seconds and shows nothing worth seeing.
-  function jump(i) {
-    setCur(i, true, Math.abs(v.recs[i].el.getBoundingClientRect().top) > 2 * innerHeight ? 'auto' : behavior());
+  function jump(i, atOnce = false, keep = false) {
+    if (!v.recs[i]) return;
+    setCur(i, true, atOnce || far(v.recs[i].el.getBoundingClientRect().top + scrollY) ? 'auto' : behavior(), keep);
     flash(v.recs[i].el);
   }
 
   function toTop() {
-    scrollTo({ top: 0, behavior: scrollY > 2 * innerHeight ? 'auto' : behavior() });
+    scrollTo({ top: 0, behavior: far(0) ? 'auto' : behavior() });
   }
 
   // toTurn goes to turn n, or to the first after it when there is no turn n
@@ -457,15 +512,97 @@ export function mount(main, route, ctx) {
   function renderNav() {
     whereOf.textContent = v.recs.length ? '/ ' + v.recs.at(-1).t.index : '';
     failBtn.hidden = !v.recs.some((r) => f.wentWrong(r.t));
+    scrubEl.setAttribute('aria-valuemax', String(Math.max(0, v.recs.length - 1)));
     renderWhere();
   }
 
   // The row's number follows the turn in view, except while one is being typed in it
   function renderWhere() {
-    if (!narrow.matches || !v.recs.length || document.activeElement === where) return;
-    const n = String(v.recs[current()].t.index);
+    if (!v.recs.length || document.activeElement === where) return;
+    const i = current();
+    const n = String(v.recs[i].t.index);
     if (where.value !== n) where.value = n;
+    scrubEl.setAttribute('aria-valuenow', String(i));
+    scrubEl.setAttribute('aria-valuetext', `Turn ${n} of ${v.recs.at(-1).t.index}: ${f.firstLine(v.recs[i].t.ask || v.recs[i].t.answer, 80) || 'before the first ask'}`);
+    // The outline marks the turn in view, and keeps it in sight unless it is being read
+    for (const a of outlineList.querySelectorAll('.o-turn')) a.classList.toggle('current', +a.dataset.i === i);
+    const now = outlineList.querySelector('.o-turn.current');
+    if (now && !outline.matches(':hover') && !outline.contains(document.activeElement)) now.scrollIntoView({ block: 'nearest' });
   }
+
+  // layout says which of the two ways round a session is on screen: the outline, or the strip
+  function layout() {
+    const list = wide.matches && v.recs.length > 0 && v.recs.length <= OUTLINE_MAX;
+    outline.hidden = !list;
+    scrubRow.hidden = list;
+    outlineList.replaceChildren(...(list ? v.recs.map(outlineRow).filter(Boolean) : []));
+    const some = v.recs.some((r) => f.wentWrong(r.t));
+    failedOnlyBtn.hidden = !some;
+    fill(outline.querySelector('.outline-said'), v.failedOnly && some ? `${f.plural(v.recs.filter((r) => f.wentWrong(r.t)).length, 'turn')} that went wrong of ${f.num(v.recs.length)}` : f.plural(v.recs.length, 'turn'));
+    failedOnlyBtn.setAttribute('aria-pressed', String(v.failedOnly));
+    if (!list) drawScrub();
+    syncDock();
+    renderWhere();
+  }
+
+  // An entry of the outline: the turn's number, how it ended, and how its ask begins. With
+  // only the failed ones asked for, a turn that went wrong is one; the rest are left out
+  function outlineRow(rec) {
+    if (v.failedOnly && !f.wentWrong(rec.t)) return null;
+    const a = h('a', { class: 'o-turn', href: '#' + rec.t.index, dataset: { i: v.recs.indexOf(rec), status: rec.status }, title: f.firstLine(rec.t.ask || rec.t.answer, 300) },
+      h('span', { class: 'o-num' }, rec.t.index), h('span', { class: 'o-dot' }), h('span', { class: 'o-ask' }, rec.t.index === 0 ? 'Before the first ask' : rec.t.ask || '(no ask recorded)'));
+    return h('li', null, a);
+  }
+
+  // The strip is drawn from what the page has. Its colours are the page's, read as it is
+  // drawn: a change of theme draws it again (see the themechange listener).
+  const color = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+  function drawScrub() {
+    if (scrubRow.hidden || !v.recs.length) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = scrubEl.clientWidth;
+    const ht = scrubEl.clientHeight;
+    if (!w || !ht) return;
+    scrub.width = Math.round(w * dpr);
+    scrub.height = Math.round(ht * dpr);
+    const g = scrub.getContext('2d');
+    if (!g) return;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, ht);
+    const n = v.recs.length;
+    const gap = n > 80 ? 0 : n > 30 ? 1 : 2;
+    const slot = (w - gap * (n - 1)) / n;
+    const bw = Math.max(1, Math.min(slot, 10));
+    const top = Math.max(1, ...v.recs.map((r) => r.t.steps || 0));
+    const c = { bad: color('--bad'), warn: color('--warn'), ok: color('--ok'), accent: color('--accent'), idle: color('--line-strong') };
+    const radius = Math.min(2, bw / 2);
+    v.recs.forEach((rec, i) => {
+      const st = rec.status;
+      const wrong = st === 'error' || st === 'failed';
+      const hgt = wrong ? ht : Math.max(3, Math.round(ht * (0.2 + 0.8 * Math.sqrt((rec.t.steps || 0) / top))));
+      g.fillStyle = wrong ? c.bad : st === 'interrupted' ? c.warn : st === 'working' ? c.ok : i === v.cur ? c.accent : c.idle;
+      const x = i * (slot + gap) + (slot - bw) / 2;
+      const y = ht - hgt;
+      if (g.roundRect) { g.beginPath(); g.roundRect(x, y, bw, hgt, [radius, radius, 0, 0]); g.fill(); } else g.fillRect(x, y, bw, hgt);
+    });
+  }
+  new ResizeObserver(() => drawScrub()).observe(scrubEl);
+  let pressing = false;
+  const under = (e) => {
+    const r = scrubEl.getBoundingClientRect();
+    return Math.min(v.recs.length - 1, Math.max(0, Math.floor(((e.clientX - r.left) / r.width) * v.recs.length)));
+  };
+  scrubEl.addEventListener('pointerdown', (e) => { if (!v.recs.length) return; pressing = true; scrubEl.setPointerCapture(e.pointerId); jump(under(e), true, true); });
+  scrubEl.addEventListener('pointermove', (e) => { if (pressing) jump(under(e), true, true); });
+  for (const ev of ['pointerup', 'pointercancel']) scrubEl.addEventListener(ev, () => { pressing = false; });
+  scrubEl.addEventListener('keydown', (e) => {
+    const i = current();
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); jump(Math.min(v.recs.length - 1, i + 1), true, true); }
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); jump(Math.max(0, i - 1), true, true); }
+    else if (e.key === 'Home') { e.preventDefault(); jump(0, true, true); }
+    else if (e.key === 'End') { e.preventDefault(); jump(v.recs.length - 1, true, true); }
+  });
 
   // syncDock says how much stays at the top, so that a turn or a step gone to lands below it
   function syncDock() {
@@ -481,7 +618,7 @@ export function mount(main, route, ctx) {
     if (was) {
       v.findFrom = document.activeElement;
       finder.hidden = false;
-      for (const b of [findBtn, actions.querySelector('.find-btn')]) b?.setAttribute('aria-expanded', 'true');
+      findBtn.setAttribute('aria-expanded', 'true');
       syncDock();
     }
     findQ.focus();
@@ -494,7 +631,7 @@ export function mount(main, route, ctx) {
     v.findCtrl?.abort();
     showList(false);
     finder.hidden = true;
-    for (const b of [findBtn, actions.querySelector('.find-btn')]) b?.setAttribute('aria-expanded', 'false');
+    findBtn.setAttribute('aria-expanded', 'false');
     syncDock();
     if (finder.contains(document.activeElement)) (v.findFrom?.isConnected ? v.findFrom : findBtn).focus({ preventScroll: true });
   }
@@ -552,14 +689,6 @@ export function mount(main, route, ctx) {
     }
   }
 
-  // Where a turn found opens: at the first step the words are in, past the ask, which the
-  // outline shows
-  // (a match in the session's title is in no step)
-  const placeOf = (hit) => {
-    const m = (hit.matches || []).find((x) => x.kind !== 'prompt' && x.kind !== 'title');
-    return m ? `${hit.turn}.${m.seq}` : String(hit.turn);
-  };
-
   function renderFound() {
     const fd = v.found;
     findPrev.disabled = findNext.disabled = !fd?.hits.length;
@@ -577,6 +706,7 @@ export function mount(main, route, ctx) {
       fd.hits.length > 0 && h('ol', { class: 'find-hits' }, fd.hits.map((hit, i) => {
         const words = formsIn(fd.words, hit);
         const matches = (hit.matches || []).filter((m) => !(hit.ask && m.kind === 'prompt') && m.kind !== 'title');
+        const kind = (m) => (m.kind === 'tool' ? [m.tool || 'tool', m.part].filter(Boolean).join(' ') : m.kind);
         return h('li', { dataset: { i }, 'aria-current': i === fd.at ? 'true' : null },
           h('a', { class: 'find-hit', href: sessionHref(ref, placeOf(hit)) },
             h('span', { class: 't-num' }, '#' + hit.turn),
@@ -585,7 +715,7 @@ export function mount(main, route, ctx) {
             hit.failures > 0 && h('span', { class: ['find-failed', f.open(hit) > 0 ? 'bad' : 'dim'], title: f.passedTitle }, f.failed(hit))),
           matches.length > 0 && h('ul', { class: 'matches' }, matches.map((m) =>
             h('li', null, h('a', { href: sessionHref(ref, `${hit.turn}.${m.seq}`) },
-              h('span', { class: 'kind' }, kindOf(m)), h('span', { class: 'snippet' }, highlight(m.snippet, words)))))));
+              h('span', { class: 'kind' }, kind(m)), h('span', { class: 'snippet' }, highlight(m.snippet, words)))))));
       })));
   }
 
@@ -640,14 +770,13 @@ export function mount(main, route, ctx) {
   async function openBrief(opener) {
     let brief = '';
     let ctrl = null;
-    const body = h('div', { class: 'sheet-body' });
-    const close = () => {
-      ctrl?.abort();
-      v.sheet?.remove();
-      v.sheet = null;
-      for (const el of document.querySelectorAll('[data-inert]')) { el.inert = false; delete el.dataset.inert; }
-      opener.focus();
-    };
+    const body = h('div', { class: 'panel-body' });
+    const copy = copyButton(() => brief, 'Copy the brief');
+    copy.classList.add('btn');
+    const closeBtn = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close the brief' }, icon('x'));
+    const p = panel({ title: 'Brief', sub: 'a handoff in Markdown', actions: [copy, closeBtn], body, id: 'brief-title' });
+    const m = modal(p.el, { cls: 'sheet-modal', label: 'Brief', opener, onClose: () => ctrl?.abort() });
+    closeBtn.addEventListener('click', m.close);
     const latest = v.recs.at(-1)?.t.index ?? 0;
     const here = v.recs.length ? v.recs[current()].t.index : 0;
     const scopes = [
@@ -665,23 +794,14 @@ export function mount(main, route, ctx) {
       try {
         brief = (await api(base + '/brief' + qs(scope.params), { signal: AbortSignal.any([ctx.signal, c.signal]) })).brief || '';
         body.replaceChildren(md(brief));
+        p.body.scrollTop = 0;
         body.scrollTop = 0;
       } catch (e) {
         if (!isAbort(e)) body.replaceChildren(errorBox(e, () => load(scope)));
       }
     };
     seg.append(...scopes.map((sc) => h('button', { type: 'button', class: 'seg-btn', dataset: { key: sc.key }, 'aria-pressed': 'false', onclick: () => load(sc) }, sc.label)));
-    const closeBtn = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close the brief', onclick: close }, icon('x'));
-    const sheet = h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'brief-title' },
-      h('header', { class: 'sheet-head' }, h('h2', { id: 'brief-title' }, 'Brief'), h('span', { class: 'dim' }, 'a handoff in Markdown'),
-        copyButton(() => brief, 'Copy the brief'), closeBtn),
-      h('div', { class: 'sheet-bar' }, seg),
-      body);
-    v.sheet = h('div', { class: 'sheet-wrap' }, h('div', { class: 'scrim', onclick: close }), sheet);
-    v.sheet.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } });
-    for (const el of document.body.children) { if (!el.inert) { el.inert = true; el.dataset.inert = '1'; } }
-    document.body.append(v.sheet);
-    closeBtn.focus();
+    p.body.before(h('div', { class: 'panel-bar' }, seg));
     load(scopes[0]);
   }
 
@@ -714,15 +834,16 @@ export function mount(main, route, ctx) {
     if (stay) scrollTo({ top: document.documentElement.scrollHeight });
     renderPill();
     renderNav();
+    layout();
   }, 1000);
 
   let framed = 0;
   const onScroll = () => {
-    if (framed || (pill.hidden && !narrow.matches)) return;
+    if (framed) return;
     framed = requestAnimationFrame(() => {
       framed = 0;
       if (!pill.hidden) renderPill();
-      renderWhere();
+      if (v.recs.length) renderWhere();
     });
   };
   addEventListener('scroll', onScroll, { passive: true });
@@ -748,7 +869,7 @@ export function mount(main, route, ctx) {
       refresh();
     },
     key(e) {
-      if (v.sheet) return false;
+      if (document.querySelector('.modal')) return false;
       // A modifier pressed on its own is part of the next key — Shift for G, or for the
       // digits on a keyboard that needs it — and lets go of nothing
       if (MODIFIERS.has(e.key)) return false;
@@ -768,7 +889,7 @@ export function mount(main, route, ctx) {
         case 'f': openFind(); return true;
         case 'o':
         case 'Enter': {
-          if (e.key === 'Enter' && e.target.closest('a, button')) return false;
+          if (e.key === 'Enter' && e.target.closest('a, button, input')) return false;
           const rec = v.recs[current()];
           if (!rec) return false;
           setCur(v.recs.indexOf(rec), false);
@@ -778,10 +899,10 @@ export function mount(main, route, ctx) {
         case 'e': expandAll(); return true;
         case 'G':
           if (count) toTurn(+count);
-          else scrollTo({ top: document.documentElement.scrollHeight, behavior: behavior() });
+          else { const end = document.documentElement.scrollHeight; scrollTo({ top: end, behavior: far(end - innerHeight) ? 'auto' : behavior() }); }
           return true;
         case 'g':
-          if (Date.now() - v.lastG < 700) { scrollTo({ top: 0, behavior: behavior() }); v.lastG = 0; } else v.lastG = Date.now();
+          if (Date.now() - v.lastG < 700) { toTop(); v.lastG = 0; } else v.lastG = Date.now();
           return true;
         case 'Escape':
           if (!finder.hidden) closeFind();
@@ -795,11 +916,8 @@ export function mount(main, route, ctx) {
       clearTimeout(typing);
       sized.disconnect();
       document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('themechange', drawScrub);
       removeEventListener('scroll', onScroll);
-      if (v.sheet) {
-        v.sheet.remove();
-        for (const el of document.querySelectorAll('[data-inert]')) { el.inert = false; delete el.dataset.inert; }
-      }
     },
   };
 }

@@ -3,14 +3,21 @@
   "name": "asq — agent session history",
   "short_name": "asq",
   "description": "The session history of every agent CLI on this machine, as one record.",
+  "lang": "en",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#0b0b0c",
-  "theme_color": "#0b0b0c",
+  "background_color": "#0b0b0d",
+  "theme_color": "#0b0b0d",
+  "launch_handler": { "client_mode": "focus-existing" },
   "icons": [
     { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
     { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Search every turn", "short_name": "Search", "url": "/?search=1", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Failures still open", "short_name": "Failures", "url": "/failures?open=1", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "The week's digest", "short_name": "Digest", "url": "/digest", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] }
   ]
 }

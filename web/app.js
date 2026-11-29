@@ -1,10 +1,13 @@
-// The page: the bar, the view the address names, the keys, and the line to the server.
+// The page: the shell around every view — a rail on a desk, a bar and tabs on a phone — the
+// view the address names, the keys, and the line to the server.
 
-import { h, icon, tick, errorBox, dropdown, fill } from './js/dom.js';
+import { h, icon, fill, errorBox, menu, modal, tick } from './js/dom.js';
 import { api, qs, onUnauthorized, ahead } from './js/api.js';
 import * as router from './js/router.js';
 import * as live from './js/live.js';
 import * as f from './js/format.js';
+import * as projects from './js/projects.js';
+import { VIEWS, FOLLOW, scopeOf, withScope, listQuery } from './js/scope.js';
 import * as sessions from './js/views/sessions.js';
 import * as session from './js/views/session.js';
 import * as usage from './js/views/usage.js';
@@ -12,51 +15,41 @@ import * as failures from './js/views/failures.js';
 import * as files from './js/views/files.js';
 import * as digest from './js/views/digest.js';
 import { login } from './js/views/login.js';
+import { open as openPalette } from './js/palette.js';
 
-const VIEWS = { sessions, search: sessions, session, usage, failures, files, digest };
+const MODULES = { sessions, search: sessions, session, usage, failures, files, digest };
 const RELEASES = 'https://github.com/itswl/agent-session-query/releases/tag/';
-const NAV = [['/', 'Sessions', 'sessions search session'], ['/usage', 'Usage', 'usage'], ['/failures', 'Failures', 'failures'], ['/files', 'Files', 'files'], ['/digest', 'Digest', 'digest']];
-const LIST_FILTERS = ['source', 'project', 'branch', 'since', 'archived'];
-// The views a project is followed through. Each says in its address which project it is
-// narrowed to, and the links in the bar carry that one on to the others; a session read on
-// the way, whose address says nothing of it, leaves it as it was.
-const FOLLOW = new Set(['sessions', 'search', 'usage', 'failures', 'files', 'digest']);
+// How many projects the rail lists before it offers the rest
+const RAIL_PROJECTS = 7;
 const HELP = [
   ['Search', [['deploy', 'words match what they begin: deployment, deployed'], ['retries', '…and other forms of an English word: retried, retry'],
     ['"exit status 1"', 'a phrase, word for word'], ['-flaky', 'leave out turns that hold this word'],
-    ['ask: reply: thinking:', 'look in one part of a turn'], ['tool: output:', '…or in what tools were given and gave back'], ['title:', '…or in the session\'s title']]],
-  ['Keys', [['/', 'search'], ['j  k', 'next, previous'], ['Enter', 'open'], ['o', "show or hide a turn's steps"], ['e', 'expand every step of the opened turns'],
-    ['g g   G', 'top, bottom'], ['12 G', 'turn 12 of a session'], ['x  X', 'next, previous failed turn'], ['f', 'find in this session'],
-    ['Esc', 'back to the list or report'], ['?', 'this help']]],
+    ['ask: reply: thinking:', 'look in one part of a turn'], ['tool: output:', '…or in what tools were given and gave back'], ['title:', "…or in the session's title"]]],
+  ['Keys', [['/', 'search, from anywhere — ⌘K or Ctrl K too'], ['j  k', 'next, previous: a row of the board or the log, a turn in a session'], ['Enter', 'open'],
+    ['o', "show or hide a turn's steps"], ['e', 'expand every step of the opened turns'],
+    ['g g   G', 'top, bottom'], ['12 G', 'turn 12 of a session'], ['x  X', 'next, previous failed turn'],
+    ['←  →', 'on the strip of turns, once it has the focus: the turn before, the turn after'], ['f', 'find in this session'],
+    ['Esc', 'back to the list or report — or close the search, the find or a sheet'], ['?', 'this help']]],
 ];
 
+const shell = document.getElementById('shell');
+const rail = document.getElementById('rail');
+const appbar = document.getElementById('appbar');
+const tabbar = document.getElementById('tabbar');
 const main = document.getElementById('main');
-const bar = document.getElementById('bar');
 const notices = document.getElementById('notices');
-const search = h('input', { type: 'search', id: 'q', placeholder: 'Search every turn', 'aria-label': 'Search every turn', autocomplete: 'off', spellcheck: false, enterKeyHint: 'search' });
-const helpBtn = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Search syntax and keys', title: 'Search syntax and keys (?)' }, icon('help'));
-const themeBtn = h('button', { type: 'button', class: 'icon-btn' });
-const syncEl = h('span', { class: 'sync', role: 'status' });
-const syncDot = h('span', { class: 'dot', 'aria-hidden': 'true' });
-const syncText = h('span', { class: 'sync-text' });
-const brand = h('a', { class: 'brand', href: '/', 'aria-label': 'asq — sessions' }, h('img', { src: '/icons/icon-192.png', alt: '', width: 20, height: 20 }), h('span', null, 'asq'));
-const versionEl = h('p', { class: 'help-foot' });
-let loadedVersion = ''; // the server's version when this page was loaded: what its script is
-const navLinks = NAV.map(([href, label, names]) => h('a', { href, dataset: { names, path: href } }, label));
-let followed = ''; // the project the bar's links carry
-// Pointing at a view asks for what it will show, so that it is there when the click lands
-for (const a of navLinks) {
-  const first = VIEWS[a.dataset.names.split(' ').pop()]?.first;
-  if (!first) continue;
-  const ask = () => { if (!locked && a.getAttribute('aria-current') !== 'page') ahead(first(new URL(a.href).searchParams)); };
-  a.addEventListener('pointerenter', ask);
-  a.addEventListener('focus', ask);
-}
+const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
+
 let view = null;
 let ctrl = null;
 let locked = false;
 let seenHealth = null;
-let typing = 0;
+let projectDirs = [];
+const themeBtns = []; // the buttons the theme is chosen from: one in the rail, one in the phone's menu
+let loadedVersion = ''; // the server's version when this page was loaded: what its script is
+// The scope the shell's links carry on: the project and the window of the last view that
+// had one. A session, read on the way, leaves it as it was (scope.js).
+let scope = { project: '', since: '' };
 const dismissed = new Set(JSON.parse(sessionStorage.getItem('asq-dismissed') || '[]'));
 // A dismissed notice is kept for the tab's life as a hash of what it said, not the words: a
 // store's error names paths, and nothing of what the server says is kept in the browser
@@ -65,6 +58,40 @@ const hashed = (s) => {
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
   return (h >>> 0).toString(36);
 };
+
+// The shell is made once. The links to the views change their addresses with the scope, the
+// status is changed in place (see drawStatus), and the projects are drawn when they arrive.
+const brandMark = () => h('img', { src: '/icons/icon-192.png', alt: '', width: 22, height: 22 });
+const railBrand = h('a', { class: 'brand', href: '/', 'aria-label': 'asq — Now' }, brandMark(), h('span', null, 'asq'));
+const barBrand = h('a', { class: 'brand', href: '/', 'aria-label': 'asq — Now' }, brandMark(), h('span', null, 'asq'));
+const links = VIEWS.map((v) => ({
+  view: v,
+  rail: h('a', { class: 'nav-link', href: v.path }, icon(v.icon), h('span', { class: 'nav-text' }, v.name)),
+  tab: h('a', { class: 'tab', href: v.path }, icon(v.icon), h('span', null, v.name)),
+}));
+const railSearch = h('button', { type: 'button', class: 'rail-search', title: 'Search every turn' }, icon('search'),
+  h('span', null, 'Search every turn'), h('kbd', { 'aria-hidden': 'true' }, mac ? '⌘K' : 'Ctrl K'));
+const barSearch = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Search every turn', title: 'Search every turn' }, icon('search'));
+const helpBtn = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Search syntax and keys', title: 'Search syntax and keys (?)' }, icon('help'));
+const versionEl = h('p', { class: 'help-foot' });
+const projectList = h('ul', { class: 'nav nav-projects' });
+const projectMore = h('button', { type: 'button', class: 'nav-more', 'aria-expanded': 'false' });
+
+// mkStatus is the mark and the words that say whether what is on screen is current: one
+// for the rail, one for the phone's bar.
+const mkStatus = () => ({ el: h('span', { class: 'sync', role: 'status' }), dot: h('span', { class: 'dot', 'aria-hidden': 'true' }), text: h('span', { class: 'sync-text' }) });
+const statuses = [mkStatus(), mkStatus()];
+
+// Pointing at a view asks for what it will show, so that it is there when the click lands
+for (const { view: v, rail: a, tab: b } of links) {
+  const first = MODULES[v.key]?.first;
+  if (!first) continue;
+  const ask = () => { if (!locked) ahead(first(new URL(a.href).searchParams)); };
+  for (const el of [a, b]) {
+    el.addEventListener('pointerenter', ask);
+    el.addEventListener('focus', ask);
+  }
+}
 
 boot();
 keepAPageForWhenTheServerIsGone();
@@ -75,17 +102,36 @@ async function boot() {
   try {
     auth = await api('/api/auth');
   } catch (e) {
+    drawn();
     main.replaceChildren(h('div', { class: 'page' }, errorBox(e, () => location.reload())));
     return;
   }
   if (auth.required && !auth.authenticated) return showLogin();
-  buildBar(auth.required);
+  buildShell(Boolean(auth.required));
   live.onStatus(renderStatus);
   live.onChanges((ev) => view?.changes?.(ev));
   live.start();
   document.addEventListener('keydown', onKey);
   setInterval(tick, 30000);
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', renderTheme);
+  // An app opened from its Search shortcut (manifest.webmanifest) starts with the search
+  // open. The mark is taken off the address first, that no link carries it on.
+  const start = new URL(location.href);
+  const searching = start.searchParams.has('search');
+  if (searching) {
+    start.searchParams.delete('search');
+    history.replaceState(history.state, '', start.pathname + start.search + start.hash);
+  }
   router.start(render, listHref);
+  drawn();
+  if (searching) openSearch();
+}
+
+// drawn is the page drawn: the mark that stood while the server was asked goes, and the
+// shell — or what the sign-in needs of it — is shown
+function drawn() {
+  document.getElementById('boot')?.remove();
+  shell.hidden = false;
 }
 
 function showLogin() {
@@ -95,109 +141,132 @@ function showLogin() {
   view?.unmount?.();
   ctrl?.abort();
   view = null;
-  bar.hidden = true;
+  shell.dataset.view = 'locked';
   notices.replaceChildren();
   document.removeEventListener('keydown', onKey);
+  drawn();
   login(main);
 }
 
-function buildBar(signedIn) {
-  const form = h('form', { class: 'search', role: 'search' }, icon('search'), search, h('kbd', { 'aria-hidden': 'true' }, '/'));
-  form.addEventListener('submit', (e) => {
-    e.preventDefault();
-    clearTimeout(typing);
-    runSearch();
+function buildShell(signedIn) {
+  fill(rail,
+    railBrand,
+    railSearch,
+    h('nav', { class: 'rail-nav', 'aria-label': 'Views' },
+      h('ul', { class: 'nav' }, h('li', null, links[0].rail)),
+      h('p', { class: 'rail-head' }, 'Reports'),
+      h('ul', { class: 'nav' }, links.slice(1).map(({ rail: a }) => h('li', null, a)))),
+    h('div', { class: 'rail-projects' },
+      h('p', { class: 'rail-head' }, 'Projects'),
+      projectList,
+      projectMore),
+    h('div', { class: 'rail-foot' },
+      statuses[0].el,
+      h('div', { class: 'rail-tools' },
+        helpBtn,
+        themeMenu(),
+        signedIn && h('button', { type: 'button', class: 'icon-btn signout', 'aria-label': 'Sign out', title: 'Sign out', onclick: signOut }, icon('logout')))));
+  // A phone has no rail: the rest of what it holds is a menu off the bar
+  const more = menu(h('button', { type: 'button', class: 'icon-btn', title: 'More' }, icon('more', 'dots')), [
+    { head: 'Theme' },
+    ...themeChoices(),
+    null,
+    { icon: 'help', label: 'Search syntax and keys', run: showHelp },
+    null,
+    signedIn && { icon: 'logout', label: 'Sign out', run: signOut },
+  ], { cls: 'appbar-menu', align: 'right', label: 'More' });
+  fill(appbar, barBrand, h('span', { class: 'appbar-room' }), statuses[1].el, barSearch, more);
+  fill(tabbar, links.map(({ tab: b }) => b));
+  railSearch.addEventListener('click', openSearch);
+  barSearch.addEventListener('click', openSearch);
+  helpBtn.addEventListener('click', showHelp);
+  projectMore.addEventListener('click', () => {
+    const all = projectList.classList.toggle('all');
+    projectMore.setAttribute('aria-expanded', String(all));
+    projectMore.textContent = all ? 'Fewer' : `${f.num(projectDirs.length - RAIL_PROJECTS)} more`;
   });
-  search.addEventListener('input', () => {
-    clearTimeout(typing);
-    typing = setTimeout(runSearch, 200);
-  });
-  search.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { e.preventDefault(); search.blur(); }
-  });
-  const help = h('div', { class: 'help', role: 'dialog', 'aria-label': 'Search syntax and keys' },
-    HELP.map(([title, rows]) => h('section', null, h('h2', null, title), h('dl', null, rows.map(([k, d]) => h('div', null, h('dt', null, h('kbd', null, k)), h('dd', null, d)))))),
-    versionEl);
-  themeBtn.addEventListener('click', () => {
-    const next = theme() === 'dark' ? 'light' : 'dark';
-    document.documentElement.dataset.theme = next;
-    try { localStorage.setItem('asq-theme', next); } catch { /* private mode: the choice lasts this page */ }
-    renderTheme();
-  });
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', renderTheme);
-  fill(bar,
-    brand,
-    h('nav', { class: 'nav', 'aria-label': 'Views' }, navLinks),
-    form,
-    dropdown(helpBtn, help, 'help-drop'),
-    syncEl,
-    themeBtn,
-    signedIn && h('button', { type: 'button', class: 'icon-btn signout', 'aria-label': 'Sign out', title: 'Sign out', onclick: signOut }, icon('logout')),
-  );
-  bar.hidden = false;
+  projects.list().then((dirs) => { projectDirs = dirs; drawProjects(); });
+  drawProjects();
   renderTheme();
 }
 
-const theme = () => document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-
-function renderTheme() {
-  const dark = theme() === 'dark';
-  themeBtn.replaceChildren(icon(dark ? 'sun' : 'moon'));
-  themeBtn.setAttribute('aria-label', dark ? 'Use the light theme' : 'Use the dark theme');
-  themeBtn.title = themeBtn.getAttribute('aria-label');
+// The themes are a choice of three — the system's, light, dark — offered the same way on a
+// desk and on a phone, so that a choice can be undone and the system followed again.
+const THEMES = [['', 'As the system'], ['light', 'Light'], ['dark', 'Dark']];
+const themeChoices = () => THEMES.map(([key, label]) => ({ key, label, check: true, run: () => setTheme(key) }));
+function themeMenu() {
+  const btn = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Theme', title: 'Theme' }, icon('moon'));
+  themeBtns.push(btn);
+  return menu(btn, [{ head: 'Theme' }, ...themeChoices()], { cls: 'theme-menu', align: 'right', label: 'Theme' });
 }
 
-async function signOut() {
-  await api('/api/logout', { method: 'POST' }).catch(() => null);
-  location.assign('/');
+// The rail's projects: the most recently used first, the chosen one marked. Chosen, a
+// project narrows the view on screen; from a session, which is no view's, it opens the list.
+function drawProjects() {
+  const chosen = scope.project;
+  let shown = projectDirs.slice(0, RAIL_PROJECTS);
+  if (chosen && projectDirs.some((p) => p.cwd === chosen) && !shown.some((p) => p.cwd === chosen)) shown = [{ cwd: chosen }, ...shown];
+  fill(projectList,
+    h('li', null, h('a', { class: 'nav-link', dataset: { project: '' }, title: 'Every project' }, icon('folder'), h('span', { class: 'nav-text' }, 'All projects'))),
+    shown.map((p) => h('li', null, h('a', { class: 'nav-link', dataset: { project: p.cwd }, title: p.cwd || null },
+      icon('folder'), h('span', { class: 'nav-text' }, f.shortPath(p.cwd) || '(no directory)'),
+      p.sessions != null && h('span', { class: 'n' }, f.num(p.sessions))))));
+  projectList.classList.toggle('has-more', projectDirs.length > RAIL_PROJECTS);
+  projectMore.hidden = projectDirs.length <= RAIL_PROJECTS;
+  if (!projectList.classList.contains('all')) projectMore.textContent = `${f.num(projectDirs.length - RAIL_PROJECTS)} more`;
+  syncProjects();
 }
 
-// The search keeps the list's filters, a narrower look at the same sessions, and from
-// anywhere else the project being followed
-function runSearch() {
-  const q = search.value.trim();
-  const cur = router.parse();
-  const keep = { project: followed };
-  if (cur.name === 'sessions' || cur.name === 'search') for (const k of LIST_FILTERS) keep[k] = cur.query.get(k);
-  if (!q) {
-    if (cur.name === 'search') router.go('/' + qs(keep), { replace: true });
-    return;
+// syncProjects points each project at the view on screen, narrowed to it, and marks the
+// one in the scope
+function syncProjects(r) {
+  for (const a of projectList.querySelectorAll('[data-project]')) {
+    const cwd = a.dataset.project;
+    if (r && FOLLOW.has(r.name)) {
+      const q = new URLSearchParams(r.query);
+      if (cwd) q.set('project', cwd); else q.delete('project');
+      a.href = r.name === 'sessions' ? '/' + (q.toString() ? '?' + q : '') : location.pathname + '?' + q;
+    } else a.href = withScope('/', { project: cwd, since: scope.since });
+    if (cwd === scope.project) a.setAttribute('aria-current', 'true');
+    else a.removeAttribute('aria-current');
   }
-  if (cur.name === 'search' && cur.query.get('q') === q) return;
-  router.go('/search' + qs({ q, ...keep }), { replace: cur.name === 'search' });
 }
 
 // listHref is the sessions list of the project being followed: where the brand goes, and
 // a session opened from no list or report goes back to
 function listHref() {
-  return '/' + qs({ project: followed });
+  return '/' + qs({ project: scope.project });
 }
 
 function render(r, how) {
   if (locked) return;
-  if (FOLLOW.has(r.name)) followed = r.query.get('project') || '';
-  brand.href = listHref();
-  for (const a of navLinks) {
-    a.href = a.dataset.path + qs({ project: followed });
-    if (a.dataset.names.split(' ').includes(r.name)) a.setAttribute('aria-current', 'page');
-    else a.removeAttribute('aria-current');
+  if (FOLLOW.has(r.name)) scope = scopeOf(r.query);
+  shell.dataset.view = r.name;
+  railBrand.href = barBrand.href = listHref();
+  for (const { view: v, rail: a, tab: b } of links) {
+    a.href = b.href = withScope(v.path, scope);
+    for (const el of [a, b]) {
+      if (v.matches.includes(r.name)) el.setAttribute('aria-current', 'page');
+      else el.removeAttribute('aria-current');
+    }
   }
-  if (document.activeElement !== search) search.value = r.name === 'search' ? r.query.get('q') || '' : '';
+  syncProjects(r);
   if (view?.update?.(r, how)) return;
   view?.unmount?.();
   ctrl?.abort();
   ctrl = new AbortController();
   main.replaceChildren();
-  const mod = VIEWS[r.name];
+  const mod = MODULES[r.name];
   view = mod ? mod.mount(main, r, { signal: ctrl.signal, how }) || {} : notFound();
+  // A list keeps where it was read; anything else is read from its top
   if (r.name !== 'sessions' && r.name !== 'search' && r.name !== 'session') scrollTo(0, 0);
-  if (how !== 'load' && document.activeElement !== search) main.querySelector('h1')?.focus({ preventScroll: true });
+  if (how !== 'load') main.querySelector('h1')?.focus({ preventScroll: true });
 }
 
 function notFound() {
   document.title = 'Not found · asq';
   main.append(h('div', { class: 'page' }, h('h1', { tabIndex: -1 }, 'Nothing here'),
-    h('p', null, 'This address names no view. ', h('a', { href: '/' }, 'See the sessions'), '.')));
+    h('p', null, 'This address names no view. ', h('a', { href: '/' }, 'See what is happening now'), '.')));
   return {};
 }
 
@@ -242,22 +311,24 @@ function renderStatus(st) {
 // The dot and the words are made once and changed in place: a dot made anew starts its
 // pulse over, and a catch-up changes its figure every second.
 function drawStatus(cls, text, title) {
-  syncEl.title = title;
   if (shownStatus === cls + '\n' + text) return;
   shownStatus = cls + '\n' + text;
-  if (syncEl.className !== 'sync ' + cls) syncEl.className = 'sync ' + cls;
-  syncText.textContent = text;
-  if (!syncEl.contains(syncDot)) syncEl.append(syncDot, syncText);
+  for (const s of statuses) {
+    s.el.title = title;
+    if (s.el.className !== 'sync ' + cls) s.el.className = 'sync ' + cls;
+    s.text.textContent = text;
+    if (!s.el.contains(s.dot)) s.el.append(s.dot, s.text);
+  }
 }
 
 // A store that could not be read says so, so that its silence is not read as "no sessions"
-// The version the server is, at the foot of the help and on the name in the bar. A
-// release links to what it changed. A page left open while the server was upgraded runs
-// the script it was loaded with, and says so (see renderWarnings).
+// The version the server is, at the foot of the help. A release links to what it changed.
+// A page left open while the server was upgraded runs the script it was loaded with, and
+// says so (see renderWarnings).
 function renderVersion(v) {
   if (!v) return;
   loadedVersion ||= v;
-  brand.title = `asq ${v}`;
+  railBrand.title = barBrand.title = `asq ${v}`;
   const released = /^v\d+\.\d+\.\d+$/.test(v);
   fill(versionEl, 'asq ', h('span', { class: 'mono' }, v),
     released && [' · ', h('a', { href: RELEASES + v, target: '_blank', rel: 'noopener' }, 'what changed')]);
@@ -295,26 +366,88 @@ function renderWarnings() {
 }
 
 function onKey(e) {
-  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
-  if (e.target === search) {
-    if (e.key === 'ArrowDown' && view?.key) {
-      e.preventDefault();
-      search.blur();
-      view.key({ key: 'j', target: document.body });
-    }
+  if (e.defaultPrevented || locked) return;
+  // Something is over the page — the search, the brief, the help — and hears the keys itself
+  if (document.querySelector('.modal')) return;
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) {
+    e.preventDefault();
+    openSearch();
     return;
   }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.target.closest?.('input, textarea, select, [contenteditable="true"]')) return;
   if (e.key === '/') {
     e.preventDefault();
-    search.focus();
-    search.select();
+    openSearch();
   } else if (e.key === '?') {
     e.preventDefault();
-    helpBtn.click();
+    showHelp();
   } else if (view?.key?.(e)) {
     e.preventDefault();
   }
+}
+
+// The search keeps the list's filters, a narrower look at the same sessions, and from
+// anywhere else the project being followed
+function openSearch() {
+  if (locked || document.querySelector('.modal')) return;
+  const r = router.parse();
+  openPalette({
+    query: r.name === 'search' ? r.query.get('q') || '' : '',
+    keep: listQuery(r.name, r.query, scope),
+    opener: railSearch.getClientRects().length ? railSearch : barSearch,
+  });
+}
+
+function showHelp() {
+  if (locked || document.querySelector('.modal')) return;
+  modal(h('div', { class: 'help' },
+    HELP.map(([title, rows]) => h('section', null, h('h2', null, title), h('dl', null, rows.map(([k, d]) => h('div', null, h('dt', null, h('kbd', null, k)), h('dd', null, d)))))),
+    versionEl),
+  { cls: 'help-modal', label: 'Search syntax and keys', opener: helpBtn.isConnected && helpBtn.getClientRects().length ? helpBtn : barSearch });
+}
+
+async function signOut() {
+  await api('/api/logout', { method: 'POST' }).catch(() => null);
+  location.assign('/');
+}
+
+const theme = () => document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+
+// The theme the page follows: the system's, or the one chosen here, which is kept by the
+// browser and nothing else is (seen.js keeps times). The browser's own bar is told of it
+// too, on a phone, by the two theme-color metas — set both while a theme is chosen, and
+// left to their media queries when the system's is followed.
+const THEME_COLOR = { light: '#f6f6f7', dark: '#0b0b0d' };
+
+function renderTheme() {
+  const dark = theme() === 'dark';
+  const chosen = document.documentElement.dataset.theme || '';
+  for (const btn of themeBtns) {
+    btn.replaceChildren(icon(dark ? 'sun' : 'moon'));
+    btn.title = `Theme: ${THEMES.find(([key]) => key === chosen)?.[1].replace(/^As the /, 'as the ') || chosen}`;
+  }
+  // Each choice says which is in force, by its mark and to a reader that goes by attributes
+  for (const item of document.querySelectorAll('.menu-item[data-key]')) {
+    const on = (item.dataset.key || '') === chosen;
+    fill(item.querySelector('.menu-check'), on && icon('check'));
+    if (on) item.setAttribute('aria-current', 'true');
+    else item.removeAttribute('aria-current');
+  }
+  for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.content = chosen ? THEME_COLOR[chosen] : meta.dataset.color;
+}
+
+function setTheme(key) {
+  // The choice is the one thing beyond times the browser keeps (seen.js keeps the rest);
+  // with none it follows the system again
+  try {
+    if (key) localStorage.setItem('asq-theme', key);
+    else localStorage.removeItem('asq-theme');
+  } catch { /* private mode: the choice lasts this page */ }
+  if (key) document.documentElement.dataset.theme = key;
+  else delete document.documentElement.dataset.theme;
+  renderTheme();
+  document.dispatchEvent(new Event('themechange'));
 }
 
 // A worker keeps a page of its own for when the server cannot be reached — the machine

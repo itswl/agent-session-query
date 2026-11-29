@@ -1,13 +1,14 @@
 // The turns that changed a file, newest first, each with how the file stands now against
 // what that turn left: whether a recollection of it still holds.
 
-import { h, icon, time, skeleton, errorBox, empty, choices, fill, stale } from '../dom.js';
+import { h, icon, time, skeleton, errorBox, empty, fill, stale } from '../dom.js';
 import { api, qs, sessionHref, isAbort, last } from '../api.js';
 import { coalesce } from '../live.js';
 import { go } from '../router.js';
 import * as f from '../format.js';
-import { WINDOWS, windowOf as windowIn, within, longer } from '../windows.js';
+import { windowOf as windowIn, within, longer } from '../windows.js';
 import * as projects from '../projects.js';
+import { head } from '../report.js';
 
 const PAGE = 50;
 
@@ -20,7 +21,8 @@ const pageAt = (query, offset) =>
 export const first = (query) => pageAt(query, 0);
 
 // How a file stands now, as the command line says it (render.FileNowLine), and how much
-// to make of it: as the turn left it, moved on since, or gone.
+// to make of it: ok, as the turn left it; warn, written since; bad, changed past what the
+// turn wrote, or gone.
 const NOW = {
   'same/content': ['as this turn left it', 'ok'],
   'same/time': ['not written since', 'ok'],
@@ -42,27 +44,24 @@ export function mount(main, route, ctx) {
   const project = route.query.get('project') || '';
   const href = (changes) => '/files' + qs({ since, path, read, project, ...changes });
   const v = { items: [], total: 0, end: false, busy: false, top: null };
-  const summary = h('p', { class: 'dim summary' });
+  const input = h('input', { type: 'search', name: 'path', value: path, placeholder: 'Part of a path: auth.go, src/api/', 'aria-label': 'Files whose path contains', autocomplete: 'off', spellcheck: false });
+  const field = h('form', { class: 'field', role: 'search' }, icon('search'), input);
+  const kinds = h('nav', { class: 'seg-group', 'aria-label': 'Which turns' },
+    h('a', { class: 'seg-btn', href: href({ read: false }), 'aria-current': read ? null : 'true' }, 'Changed'),
+    h('a', { class: 'seg-btn', href: href({ read: true }), 'aria-current': read ? 'true' : null }, 'Read or changed'));
+  field.addEventListener('submit', (e) => {
+    e.preventDefault();
+    go(href({ path: input.value.trim() }));
+  });
+  const summary = h('p', { class: 'summary' });
   const waiting = h('div', { class: 'waiting' });
   const list = h('ol', { class: 'fails file-list' });
   const more = h('div', { class: 'more-row' });
   const body = h('div', { class: 'page-body' }, skeleton(6, 'row'));
   const note = stale();
-  const input = h('input', { type: 'search', name: 'path', value: path, placeholder: 'part of a path: auth.go, src/api/', 'aria-label': 'Files whose path contains', autocomplete: 'off', spellcheck: false });
-  const form = h('form', { class: 'file-filter', role: 'search' }, input);
-  form.addEventListener('submit', (e) => {
-    e.preventDefault();
-    go(href({ path: input.value.trim() }));
-  });
-  main.append(h('div', { class: 'page' },
-    h('header', { class: 'page-head' }, h('h1', { tabIndex: -1 }, 'Files'),
-      choices('Window', WINDOWS.map(([k, name]) => [href({ since: k }), name, k === since])),
-      projects.picker(project, (p) => href({ project: p }))),
-    form,
-    h('nav', { class: 'chips', 'aria-label': 'Which turns' },
-      h('a', { class: 'chip', href: href({ read: false }), 'aria-current': read ? null : 'true' }, 'Changed'),
-      h('a', { class: 'chip', href: href({ read: true }), 'aria-current': read ? 'true' : null }, 'Read or changed')),
-    note.el, waiting, summary, body));
+  main.append(h('div', { class: 'page report' },
+    head({ title: 'Files', since, project, href, children: [field] }),
+    note.el, kinds, waiting, summary, body));
 
   function show(r, reset) {
     if (reset) v.top = r;
@@ -118,15 +117,18 @@ export function mount(main, route, ctx) {
   return { changes: coalesce(() => { if (v.items.length <= PAGE) load(true); }, 5000) };
 }
 
+// One file as one turn left it: the path, how it stands now, the ask that led to it — and,
+// apart, when and in which session.
 function row(x) {
   const [said, tone] = NOW[x.now ? `${x.now.state}/${x.now.by || ''}` : ''] || [];
-  return h('li', { class: 'fail file' },
-    h('div', { class: 'f-head dots' },
+  return h('li', { class: 'fail file', dataset: { tone: said ? tone : '' } },
+    h('div', { class: 'file-main' },
+      h('p', { class: 'mono file-path', title: x.path }, x.path),
+      said && h('p', { class: 'file-now', title: NOW_TITLE[x.now.by] || null }, 'now: ', h('span', { class: 'file-state' }, said)),
+      !said && x.waiting && h('p', { class: 'file-now dim', title: `asq is waiting to read ${x.waiting}` }, 'now: not looked at yet'),
+      x.ask && h('p', { class: 'dim file-ask' }, f.firstLine(x.ask, 200))),
+    h('div', { class: 'file-side' },
       time(x.at),
       h('a', { href: sessionHref(x.session, String(x.turn)), title: x.cwd || null }, x.title || x.session, h('span', { class: 'turn-no' }, ' #' + x.turn)),
-      !x.changed && h('span', { class: 'dim' }, 'read')),
-    h('p', { class: 'mono file-path' }, x.path),
-    said && h('p', { class: `file-now ${tone}`, title: NOW_TITLE[x.now.by] || null }, 'now: ', said),
-    !said && x.waiting && h('p', { class: 'file-now dim', title: `asq is waiting to read ${x.waiting}` }, 'now: not looked at yet'),
-    x.ask && h('p', { class: 'dim file-ask' }, f.firstLine(x.ask, 200)));
+      h('span', { class: 'dim dots' }, !x.changed && h('span', null, 'read'), x.cwd && h('span', { class: 'path', title: x.cwd }, f.shortPath(x.cwd)))));
 }

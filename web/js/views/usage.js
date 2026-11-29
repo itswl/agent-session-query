@@ -1,12 +1,13 @@
 // What the model calls consumed: rolling windows, the last thirty days, and where and when it
 // went in the window chosen.
 
-import { h, mark, skeleton, errorBox, stale, choices } from '../dom.js';
+import { h, mark, skeleton, errorBox, stale } from '../dom.js';
 import { api, qs, last, sessionHref } from '../api.js';
 import { coalesce } from '../live.js';
 import * as f from '../format.js';
 import { WINDOWS, windowOf, label, span } from '../windows.js';
 import * as projects from '../projects.js';
+import { head } from '../report.js';
 
 // Stacked bottom to top in this order; the colours are the chart palette's first four. The
 // record's input is the part of the prompt neither read from cache nor written to it — new
@@ -35,11 +36,7 @@ export function mount(main, route, ctx) {
   for (const by of calendars(since)) state.by[by] = last(calendarOf(route.query, by));
   const body = h('div', { class: 'page-body' }, state.report ? null : skeleton(6, 'line'));
   const note = stale();
-  main.append(h('div', { class: 'page' },
-    h('header', { class: 'page-head' }, h('h1', { tabIndex: -1 }, 'Usage'),
-      choices('Window', WINDOWS.map(([k, name]) => [href({ since: k === 'all' ? '' : k }), name, k === since])),
-      projects.picker(project, (p) => href({ project: p }))),
-    note.el, body));
+  main.append(h('div', { class: 'page report' }, head({ title: 'Usage', since, project, href }), note.el, body));
 
   async function load() {
     try {
@@ -64,14 +61,13 @@ export function mount(main, route, ctx) {
     const r = state.report;
     body.replaceChildren(
       // Every window at once, whichever is chosen: what each consumed, the chosen one marked
-      // as the one the tables below add up to
-      h('dl', { class: 'windows' }, r.windows.map((w) => h('div', { class: w.key === since ? 'window on' : 'window', 'aria-current': w.key === since ? 'true' : null },
-        h('dt', null, label(w.key)),
-        h('dd', { class: 'big', title: f.num(w.total) + ' tokens' }, f.tokens(w.total)),
-        h('dd', { class: 'dots dim' }, h('span', { title: f.num(w.calls) + ' model calls' }, f.plural(w.calls, 'call')),
+      // as the one the tables below add up to — and each the way to choose it
+      h('div', { class: 'kpis' }, r.windows.map((w) => h('a', { class: ['kpi', w.key === since ? 'on' : ''], href: href({ since: w.key }), 'aria-current': w.key === since ? 'true' : null },
+        h('span', { class: 'kpi-label' }, label(w.key)),
+        h('span', { class: 'kpi-n', title: f.num(w.total) + ' tokens' }, f.tokens(w.total)),
+        h('span', { class: 'kpi-sub dots dim' }, h('span', { title: f.num(w.calls) + ' model calls' }, f.plural(w.calls, 'call')),
           w.total > 0 && h('span', null, f.pct(w.cacheHit) + ' cached')),
-        // A line of its own: beside the other two it wraps, and a line would open on a dot
-        w.agentMs > 0 && h('dd', { class: 'agent dim', title: AGENT_TIME(w) }, f.work(w.agentMs) + ' agent time')))),
+        w.agentMs > 0 && h('span', { class: 'kpi-agent dim', title: AGENT_TIME(w) }, f.work(w.agentMs) + ' agent time')))),
       chart(r.byDay),
       state.by.week && section('By week', span(since), table(state.by.week.rows, state.by.week.total, 'Week', (k) => 'Week of ' + WEEK.format(calendarDay(k)))),
       state.by.month && section('By month', span(since), table(state.by.month.rows, state.by.month.total, 'Month', (k) => MONTH.format(calendarDay(k + '-01')))),
@@ -91,10 +87,12 @@ export function mount(main, route, ctx) {
     const days = lastDays(byDay, 30);
     const sum = (d) => parts.reduce((n, [k]) => n + (d.usage[k] || 0), 0);
     const top = niceMax(Math.max(1, ...days.map(sum)));
+    const today = f.localDate(new Date());
     const describe = (d) => `${f.day(d.at)}: ${f.num(sum(d))} tokens — ` + parts.map(([k, label]) => `${label.toLowerCase()} ${f.num(d.usage[k] || 0)}`).join(', ');
     const readout = h('p', { class: 'readout', 'aria-live': 'polite' }, 'Point at a day for its figures.');
     const cols = days.map((d) => {
-      const col = h('div', { class: 'col', tabIndex: 0, title: describe(d), 'aria-label': describe(d) },
+      const isToday = f.localDate(new Date(d.at)) === today;
+      const col = h('div', { class: ['col', isToday ? 'today' : ''], tabIndex: 0, title: describe(d), 'aria-label': describe(d) },
         parts.map(([k]) => {
           if (!d.usage[k]) return null;
           const seg = h('span', { class: 'seg', dataset: { part: k } });
@@ -106,11 +104,11 @@ export function mount(main, route, ctx) {
       col.addEventListener('focus', show);
       return col;
     });
-    const mode = (withCache, label) => h('button', { type: 'button', class: 'seg-btn', 'aria-pressed': String(state.withCache === withCache), onclick() { state.withCache = withCache; render(); } }, label);
-    const tableBtn = h('button', { type: 'button', class: 'btn', 'aria-pressed': String(state.table), onclick() { state.table = !state.table; render(); } }, state.table ? 'Hide table' : 'Show as table');
-    return h('section', { class: 'chart' },
-      h('header', { class: 'section-head' }, h('h2', null, 'Tokens by day'), h('span', { class: 'dim' }, span('30d')),
-        h('div', { class: 'seg-group', role: 'group', 'aria-label': 'What the bars count' }, mode(true, 'All tokens'), mode(false, 'Without cache reads')), tableBtn),
+    const mode = (withCache, text) => h('button', { type: 'button', class: 'seg-btn', 'aria-pressed': String(state.withCache === withCache), onclick() { state.withCache = withCache; render(); } }, text);
+    const tableBtn = h('button', { type: 'button', class: 'btn', 'aria-pressed': String(state.table), onclick() { state.table = !state.table; render(); } }, state.table ? 'Hide the table' : 'Show as table');
+    return h('section', { class: 'block chart' },
+      h('header', { class: 'block-head' }, h('h2', null, 'Tokens by day'), h('span', { class: 'dim' }, span('30d')),
+        h('div', { class: 'block-tools' }, h('div', { class: 'seg-group', role: 'group', 'aria-label': 'What the bars count' }, mode(true, 'All tokens'), mode(false, 'Without cache reads')), tableBtn)),
       h('ul', { class: 'legend' }, parts.map(([k, label]) => h('li', null, h('span', { class: 'swatch', dataset: { part: k } }), label))),
       readout,
       h('div', { class: 'plot', role: 'group', 'aria-label': 'Tokens by day, one bar per day' },
@@ -153,14 +151,14 @@ function niceMax(v) {
   return [1, 2, 2.5, 5, 10].map((m) => m * p).find((x) => x >= v);
 }
 
-const section = (title, when, content) => h('section', null, h('header', { class: 'section-head' }, h('h2', null, title), h('span', { class: 'dim' }, when)), content);
+const section = (title, when, content) => h('section', { class: 'block' }, h('header', { class: 'block-head' }, h('h2', null, title), h('span', { class: 'dim' }, when)), content);
 
 const AGENT_TIME = (r) => `How long agents worked on ${f.plural(r.turns, 'turn')}: from each ask to the last thing the agent did, summed`;
 
 const HEAD_TITLES = {
   'Agent time': 'How long agents worked: from each ask to the last thing the agent did, summed over the turns',
   'New input': 'The prompt, less what was read from cache or written to it. With those two, it is the prompt: what the command line calls in',
-  Reasoning: 'The part of the output that was reasoning',
+  Reasoning: 'The part of the output that was thinking',
 };
 
 // A table of sessions has no column of how many sessions each row is: one

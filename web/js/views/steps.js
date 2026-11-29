@@ -2,7 +2,7 @@
 // their results, and the events between them. A step whose text was cut to a preview
 // can be read whole on request.
 
-import { h, icon, disclosure, copyButton, time } from '../dom.js';
+import { h, icon, disclosure, copyButton, time, kindIcon } from '../dom.js';
 import { api, sessionHref, isAbort, onForget } from '../api.js';
 import { md } from '../md.js';
 import * as f from '../format.js';
@@ -129,6 +129,9 @@ function showAll(size, ctx, seq, apply) {
 // An empty status is a result whose CLI did not record how the call ended: unknown, not ok
 const STATUS = { ok: 'ok', error: 'error', interrupted: 'interrupted', pending: 'no result yet', unknown: 'outcome not recorded' };
 
+// What a call was for, as the index says of it (model.Tool*), in a person's words
+const whatFor = { exec: 'ran a command', write: 'wrote a file', read: 'read a file', search: 'searched', net: 'went to the network', agent: 'started an agent', other: 'something else' };
+
 function tool(it, ctx, props, seq) {
   const t = it.tool || {};
   const status = !t.done ? 'pending' : t.status || 'unknown';
@@ -141,6 +144,7 @@ function tool(it, ctx, props, seq) {
       cls: 'tool-disc',
       label: [
         h('span', { class: 'tool-status', dataset: { status }, title: STATUS[status] || status }, h('span', { class: 'sr' }, STATUS[status] || status)),
+        h('span', { class: 'tool-kind', title: whatFor[t.kind] || t.kind || 'other' }, icon(kindIcon(t.kind))),
         h('span', { class: 'tool-name' }, t.name || 'tool'),
         h('span', { class: 'tool-sum', title: summary.length > 80 ? summary.slice(0, 600) : null }, summary.replace(/\s+/g, ' ')),
         h('span', { class: 'tool-meta dots' },

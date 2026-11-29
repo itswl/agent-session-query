@@ -239,7 +239,7 @@ func TestASessionOfAHermesProfileIsReopenedInIt(t *testing.T) {
 		t.Errorf("a session of the default home = %q", got)
 	}
 	profile := index.Session{Session: model.Session{Source: "hermes", ID: "h-1", Path: "/home/u/.hermes/profiles/work/state.db", Cwd: "/w"}}
-	if got := app.Resume(&profile); got != "cd /w && hermes -p work --resume h-1" {
+	if got := app.Resume(&profile); !strings.HasPrefix(got, "cd ") || !strings.HasSuffix(got, "/w && hermes -p work --resume h-1") { // cd /d on Windows
 		t.Errorf("a session of a profile = %q", got)
 	}
 	if _, argv := app.ResumeArgs(&profile); strings.Join(argv, " ") != "hermes -p work --resume h-1" {

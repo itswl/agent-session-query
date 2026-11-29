@@ -1,16 +1,16 @@
 {
-    "version": "1.6.6",
+    "version": "1.6.7",
     "description": "Search, read and hand over the session history of every agent CLI",
     "homepage": "https://github.com/itswl/agent-session-query",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/itswl/agent-session-query/releases/download/v1.6.6/asq-windows-amd64.zip",
-            "hash": "6667251ed58130427b6b26bb6b1804b5316db0eae5ef0465682d9be85ba387e3"
+            "url": "https://github.com/itswl/agent-session-query/releases/download/v1.6.7/asq-windows-amd64.zip",
+            "hash": "27fa9f8a32b8d2e7758c141eb3f5bbfb21e10aa0e22db87702cc5f64ac53a42d"
         },
         "arm64": {
-            "url": "https://github.com/itswl/agent-session-query/releases/download/v1.6.6/asq-windows-arm64.zip",
-            "hash": "0110cf5b59c286b2c684b493a013f2c75146830a7dda3dd6e803ae45948964c4"
+            "url": "https://github.com/itswl/agent-session-query/releases/download/v1.6.7/asq-windows-arm64.zip",
+            "hash": "fdc3e118d1c94dc64a716fa2f95871526259f8b8a123950cb97249f1ef588b47"
         }
     },
     "bin": "asq.exe",

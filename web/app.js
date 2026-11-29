@@ -420,6 +420,13 @@ const theme = () => document.documentElement.dataset.theme || (matchMedia('(pref
 // left to their media queries when the system's is followed.
 const THEME_COLOR = { light: '#f6f6f7', dark: '#0b0b0d' };
 
+// The colour in force as the page was loaded. An iPhone's Home Screen app paints the bar
+// above the page from the page's colour as the page loads, and takes none after it: there a
+// choice that changes the colour is kept (theme.js says it before the first paint) and the
+// page is loaded again in it. A desk browser takes the colour as it is given, and nothing is
+// loaded again.
+const loadedIn = THEME_COLOR[theme()];
+
 function renderTheme() {
   const dark = theme() === 'dark';
   const chosen = document.documentElement.dataset.theme || '';
@@ -448,6 +455,7 @@ function setTheme(key) {
   else delete document.documentElement.dataset.theme;
   renderTheme();
   document.dispatchEvent(new Event('themechange'));
+  if (navigator.standalone === true && navigator.maxTouchPoints > 0 && THEME_COLOR[theme()] !== loadedIn) location.reload();
 }
 
 // A worker keeps a page of its own for when the server cannot be reached — the machine

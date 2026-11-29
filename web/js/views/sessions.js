@@ -206,11 +206,14 @@ export function mount(main, route, ctx) {
         h('span', { class: 'menu-check' }, set && icon('check')), label);
     };
     const stores = (hl?.stores || []).filter((s) => s.found);
+    // A store with a title is named by it — and where it is one of several under one title,
+    // as a copy kept by asq or another instance is (claude@kept), it says its own name beside
+    const one = (s) => s.title && s.source.includes('@') && h('span', { class: 'dim mono store-of' }, s.source);
     const branch = q.get('branch');
     fill(filterPanel,
       h('p', { class: 'menu-head' }, 'Store'),
       item('source', '', 'All stores'),
-      stores.map((s) => item('source', s.source, [mark(s.source), s.title || s.source], { n: s.sessions, title: `${f.plural(s.sessions, 'session')}, ${f.plural(s.transcripts, 'transcript')} with subagents and archived ones · ${s.location}` })),
+      stores.map((s) => item('source', s.source, [mark(s.source), s.title || s.source, one(s)], { n: s.sessions, title: `${f.plural(s.sessions, 'session')}, ${f.plural(s.transcripts, 'transcript')} with subagents and archived ones · ${s.location}` })),
       h('hr'),
       h('p', { class: 'menu-head' }, 'Include'),
       flag('archived', 'Archived sessions'),

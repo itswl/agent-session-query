@@ -30,8 +30,8 @@ export function picker(chosen, hrefOf) {
   const button = h('button', { type: 'button', class: chosen ? 'btn project-btn on' : 'btn project-btn', 'aria-haspopup': 'true', title: chosen || null },
     chosen ? [h('span', { class: 'dim' }, 'Project'), h('span', { class: 'project-name' }, f.shortPath(chosen))] : 'All projects',
     icon('next'));
-  const option = (cwd, label, n) => h('a', { href: hrefOf(cwd), title: cwd || null, 'aria-current': cwd === chosen ? 'true' : null },
-    h('span', { class: cwd ? 'project-name' : null }, label), n != null && h('span', { class: 'n' }, f.num(n)));
+  const option = (cwd, label, n) => h('a', { class: 'menu-item', href: hrefOf(cwd), title: cwd || null, 'aria-current': cwd === chosen ? 'true' : null },
+    h('span', { class: 'project-name' }, label), n != null && h('span', { class: 'n' }, f.num(n)));
   const draw = (projects) => {
     const shown = projects.filter((p) => p.cwd);
     if (chosen && !shown.some((p) => p.cwd === chosen)) shown.unshift({ cwd: chosen });
@@ -40,11 +40,6 @@ export function picker(chosen, hrefOf) {
   draw([]);
   list().then(draw);
   const drop = dropdown(button, menu);
-  // A menu that would run past the edge of the screen opens from the button's other end
-  button.addEventListener('click', () => {
-    menu.classList.remove('flip');
-    if (!menu.hidden && menu.getBoundingClientRect().right > document.documentElement.clientWidth - 8) menu.classList.add('flip');
-  });
   return h('div', { class: 'project-pick' },
     drop,
     chosen && h('a', { class: 'icon-btn', href: hrefOf(''), 'aria-label': 'Clear the project', title: 'All projects' }, icon('x')));

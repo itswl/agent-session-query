@@ -12,13 +12,14 @@ import (
 	"testing"
 )
 
-// The board lays out what three lists answer, and the scope that goes with the reader
-// from view to view is worked out on addresses: neither asks the page for anything, so
-// both are run here as they are.
+// The board lays out what three lists answer, the scope that goes with the reader from view
+// to view is worked out on addresses, and where a menu goes is worked out from boxes: none
+// asks the page for anything, so all three are run here as they are.
 
 const laidRun = `
 import * as b from './js/board.js';
 import * as s from './js/scope.js';
+import * as d from './js/dom.js';
 const q = (text) => new URLSearchParams(text);
 const out = {};
 const put = (name, value) => { out[name] = value; };
@@ -87,6 +88,24 @@ put('current: a session is of no view', s.current('session'));
 put('current: nowhere', s.current('notfound'));
 put('list: a search keeps the filters of the list', s.listQuery('search', q('q=x&source=claude&branch=main&archived=1&since=7d&state=waiting'), { project: '/work/a', since: '7d' }));
 put('list: a report gives a search its project', s.listQuery('digest', q('source=claude&since=30d'), { project: '/work/a', since: '7d' }));
+
+// ---- where a menu goes: under its button where there is room
+const pick = { left: 16, right: 147, top: 147, bottom: 183 }; // All projects, on a phone 414 wide
+const phone = { lo: 8, hi: 406, roof: 105, floor: 836 }; // the window, under the bar, over the tabs
+put('menu: under its button', d.fit(pick, { width: 200, height: 133 }, phone));
+// as wide as the window: moved in from its left edge
+put('menu: moved in from an edge', d.fit(pick, { width: 398, height: 467 }, phone));
+// Filters on a phone 320 wide: its menu is 280 wide, drawn from the right of the screen
+put('menu: moved in from the other edge', d.fit({ left: 139, right: 224, top: 147, bottom: 183 }, { width: 280, height: 391 }, { ...phone, hi: 312 }));
+// drawn by the right end of its button — ⋯ on the bar — it stays by it
+put('menu: by the right end of its button', d.fit({ left: 372, right: 402, top: 15, bottom: 45 }, { width: 200, height: 300 }, phone, { align: 'right' }));
+// the theme at the foot of the rail on a desk 900 high: nothing beneath it, the rail's own
+// room above, drawn by the right end of its button
+put('menu: over its button', d.fit({ left: 165, right: 189, top: 858, bottom: 884 }, { width: 200, height: 133 }, { lo: 8, hi: 228, roof: 8, floor: 892 }, { align: 'right' }));
+// taller than what is beneath it, with less above: it stays beneath and is made shorter
+put('menu: no taller than the room', d.fit(pick, { width: 398, height: 467 }, { ...phone, floor: 567 }));
+// a room narrower than the menu: it is made narrower too
+put('menu: no wider than the room', d.fit(pick, { width: 280, height: 200 }, { ...phone, hi: 248 }));
 console.log(JSON.stringify(out));
 `
 
@@ -97,7 +116,7 @@ func TestTheBoardLaysOutWhatTheListsAnswer(t *testing.T) {
 	}
 	dir := t.TempDir()
 	embedded := map[string]string{"package.json": "{\n\"type\": \"module\"\n}\n", "run.mjs": laidRun}
-	for _, name := range []string{"js/format.js", "js/board.js", "js/scope.js"} {
+	for _, name := range []string{"js/format.js", "js/board.js", "js/scope.js", "js/dom.js"} {
 		body, err := fs.ReadFile(Files, name)
 		if err != nil {
 			t.Fatal(err)
@@ -172,6 +191,13 @@ func TestTheBoardLaysOutWhatTheListsAnswer(t *testing.T) {
 		"current: nowhere":                                 `null`,
 		"list: a search keeps the filters of the list":     `{"project":null,"source":"claude","branch":"main","since":"7d","archived":"1"}`,
 		"list: a report gives a search its project":        `{"project":"/work/a"}`,
+		"menu: under its button":                           `{"left":16,"up":false,"maxWidth":0,"maxHeight":0}`,
+		"menu: moved in from an edge":                      `{"left":8,"up":false,"maxWidth":0,"maxHeight":0}`,
+		"menu: moved in from the other edge":               `{"left":32,"up":false,"maxWidth":0,"maxHeight":0}`,
+		"menu: by the right end of its button":             `{"left":202,"up":false,"maxWidth":0,"maxHeight":0}`,
+		"menu: over its button":                            `{"left":8,"up":true,"maxWidth":0,"maxHeight":0}`,
+		"menu: no taller than the room":                    `{"left":8,"up":false,"maxWidth":0,"maxHeight":378}`,
+		"menu: no wider than the room":                     `{"left":8,"up":false,"maxWidth":240,"maxHeight":0}`,
 	}
 	asked := false
 	for name, want := range want {

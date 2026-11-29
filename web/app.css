@@ -148,6 +148,7 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid var(--line-strong
 .menu-check { display: inline-grid; flex: none; place-items: center; width: 15px; color: var(--accent); }
 .menu-check .icon { width: 14px; height: 14px; stroke-width: 2.6; }
 .filters-menu { min-width: 280px; }
+.filters-menu .store-of { flex: none; font-size: 11.5px; }
 
 /* Over the page: the search, the brief, the pack, the details, the help. One way for all. */
 .modal { position: fixed; inset: 0; z-index: 50; display: grid; place-items: start center; }
@@ -357,9 +358,9 @@ a.store-name[aria-current="true"] { color: var(--accent); font-weight: 600; }
 .project-btn .icon { width: 14px; height: 14px; color: var(--faint); }
 .project-btn.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
 .project-name { min-width: 0; overflow: hidden; font: 12.5px var(--mono); white-space: nowrap; text-overflow: ellipsis; }
-.project-menu.flip { left: auto; right: 0; }
 .project-menu a { align-items: baseline; }
 .project-menu a[aria-current="true"] { background: var(--raised); }
+.project-menu .project-name { flex: 1; }
 .project-menu .n { color: var(--faint); font-size: 12px; }
 .project-pick > .icon-btn { width: 30px; height: 30px; }
 

@@ -203,7 +203,34 @@ export function clamp(content, text, lines) {
   return h('div', { class: 'clamp' }, content, btn);
 }
 
-// A button and a panel that drops from it; a click elsewhere or Escape closes it.
+// A panel keeps this far from the edges of the room it has, and opens this far from its
+// button, as app.css draws it (top: calc(100% + 6px)).
+const EDGE = 8;
+const GAP = 6;
+
+// fit says where a panel that drops from a button goes, so that it stays on screen. b is the
+// button's box and natural the panel's size as the stylesheet draws it, both in pixels from
+// the window's edges. room is where the panel may be: from lo to hi across, under roof and
+// over floor — the window's edges, less what scrolls or clips around the panel, and the bars
+// that stay put over the page. The panel stands by the edge of its button that align draws it
+// by where it can, and is moved in from an edge of the room where it cannot; it goes under the
+// button where there is room for it, and over the button where the room is above; and it is
+// made no wider than the room, and no taller than the part of it it took — but never shorter
+// than a few rows. most is the tallest the stylesheet draws it. A 0 is no cap of the panel's
+// own: the stylesheet's stands. Nothing here is asked of the page, so it runs as it is in node.
+export function fit(b, natural, room, { align = 'left', most = 520 } = {}) {
+  const width = Math.min(natural.width, Math.max(0, room.hi - room.lo));
+  const left = Math.min(Math.max(align === 'right' ? b.right - width : b.left, room.lo), room.hi - width);
+  const height = Math.min(natural.height, most);
+  const under = room.floor - b.bottom - GAP;
+  const over = b.top - room.roof - GAP;
+  const up = height > under && over > under;
+  const tall = up ? over : under;
+  return { left, up, maxWidth: width < natural.width ? width : 0, maxHeight: height > tall ? Math.max(96, tall) : 0 };
+}
+
+// A button and a panel that drops from it, kept on screen by fit: a click elsewhere or
+// Escape closes it.
 export function dropdown(button, panel, cls) {
   const wrap = h('div', { class: ['dropdown', cls] }, button, panel);
   panel.hidden = true;
@@ -211,12 +238,77 @@ export function dropdown(button, panel, cls) {
   const outside = (e) => { if (!wrap.contains(e.target)) set(false); };
   // Escape closes it wherever the focus is, before any view hears the key
   const escape = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); set(false); button.focus(); } };
+  // natural is the panel's size as the stylesheet draws it, and most the tallest the
+  // stylesheet draws it: taken when the panel opens and when what it lists arrives or the
+  // window changes shape — never on a scroll, since the taking could make the panel let go
+  // of the place it was scrolled to
+  let natural = null;
+  let most = 520;
+  let frame = 0;
+  function measure() {
+    // Read with what the last placing set taken off — the width and the height it was capped
+    // to, the second of which would be read for the stylesheet's own limit — and that put
+    // back at once, with the place the panel was scrolled to
+    const had = [panel.style.maxWidth, panel.style.maxHeight];
+    const at = panel.scrollTop;
+    panel.style.maxWidth = '';
+    panel.style.maxHeight = '';
+    const r = panel.getBoundingClientRect();
+    natural = { width: r.width, height: Math.max(r.height, panel.scrollHeight) };
+    most = parseFloat(getComputedStyle(panel).maxHeight) || most;
+    [panel.style.maxWidth, panel.style.maxHeight] = had;
+    if (at) panel.scrollTop = at;
+  }
+  function place() {
+    frame = 0;
+    if (panel.hidden || !natural) return;
+    const box = (el) => el.getBoundingClientRect();
+    const b = box(wrap);
+    const room = { lo: EDGE, hi: document.documentElement.clientWidth - EDGE, roof: EDGE, floor: innerHeight - EDGE };
+    // Less what scrolls or clips around the panel — the rail on a desk, a sheet's body —
+    // where the panel is cut off past the edge
+    for (let el = wrap.parentElement; el && el !== document.body; el = el.parentElement) {
+      const style = getComputedStyle(el);
+      if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+      const r = box(el);
+      room.lo = Math.max(room.lo, r.left + 2);
+      room.hi = Math.min(room.hi, r.right - 2);
+      room.roof = Math.max(room.roof, r.top + 2);
+      room.floor = Math.min(room.floor, r.bottom - 2);
+    }
+    // Less the bars that stay put over the page, which a panel goes under and never over: one
+    // below the button lowers the floor, one above it raises the roof
+    for (const bar of document.querySelectorAll('.appbar, .tabbar')) {
+      if (!bar.getClientRects().length) continue;
+      const r = box(bar);
+      if (r.top >= b.bottom) room.floor = Math.min(room.floor, r.top - EDGE);
+      else if (r.bottom <= b.top) room.roof = Math.max(room.roof, r.bottom + GAP);
+    }
+    const style = getComputedStyle(panel);
+    const where = fit(b, natural, room, { align: style.right === 'auto' ? 'left' : 'right', most });
+    Object.assign(panel.style, {
+      left: (where.left - b.left) + 'px', right: 'auto',
+      maxWidth: where.maxWidth ? where.maxWidth + 'px' : '', minWidth: where.maxWidth ? '0' : '',
+      maxHeight: where.maxHeight ? where.maxHeight + 'px' : '',
+      top: where.up ? 'auto' : '', bottom: where.up ? `calc(100% + ${GAP}px)` : '',
+    });
+  }
+  // What was placed is placed again as anything it was placed by moves: in the next frame,
+  // so that a scroll under a finger places it once for a frame and not for every event
+  const settle = () => { frame = 0; measure(); place(); };
+  const moved = (e) => { if (!frame && !panel.contains(e.target)) frame = requestAnimationFrame(place); };
+  const arrived = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (!panel.hidden && !frame) frame = requestAnimationFrame(settle); }) : null;
   function set(open) {
     panel.hidden = !open;
     button.setAttribute('aria-expanded', String(open));
     const how = open ? 'addEventListener' : 'removeEventListener';
     document[how]('pointerdown', outside);
     document[how]('keydown', escape, true);
+    window[how]('resize', settle);
+    window[how]('scroll', moved, true);
+    arrived?.[open ? 'observe' : 'unobserve'](panel);
+    if (open) settle();
+    else { cancelAnimationFrame(frame); frame = 0; natural = null; }
   }
   button.addEventListener('click', () => set(panel.hidden));
   panel.addEventListener('click', (e) => { if (e.target.closest('a')) set(false); });

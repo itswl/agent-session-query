@@ -88,6 +88,10 @@ branch. A row's branch is a filter too: a tap on it narrows the list to the sess
 branch (a branch whose name contains it, as on the command line), and *All branches* takes it
 off. A row's CLI narrows it to that store the same way.
 
+A menu stays on screen. One that would run past an edge of the window is moved in from it, and
+one that has no room beneath it — the theme, at the foot of the rail on a low desk — opens over
+its button instead.
+
 All of it lives in the address, so a narrowed list can be bookmarked and Back goes where you
 expect. A filtered list is marked from the same time as the whole one, and looking at it counts
 as looking at the list: if it did not, someone who always reads one project would find
@@ -344,7 +348,9 @@ each hour as dark as the time agents worked in it, and each day's time at the en
 The page follows the system's colour scheme, and the theme is a choice of three — *As the
 system*, *Light*, *Dark* — made the same way on a desk (at the foot of the rail) and on a phone
 (in ⋯). A choice can be undone, and the system followed again. On a phone the browser's own bar
-is told the colour too. It is laid out for a phone as well as a desk: the board folds, the
+is told the colour too — on an iPhone's Home Screen app, which takes the colour of the bar above
+the page as the page loads and from nothing after, the page is loaded again in a theme chosen
+there. It is laid out for a phone as well as a desk: the board folds, the
 outline gives way to the strip, a sheet comes from the bottom instead of the side.
 
 <p>
@@ -452,7 +458,8 @@ By hand, and that is a decision rather than an economy.
   sink that turns text into markup, that the HTML needs nothing inline, and that the browser is
   written the theme and times and nothing else. `web/board_test.go` checks that every width the
   scripts ask of the window is one the style lays out by, since a board that folds where nothing
-  opens it is a blank lane.
+  opens it is a blank lane, and runs, as they are in node, the placing of what asks nothing of
+  the page: where a menu goes so that it stays on screen.
 
 The stream that keeps it live carries no content — only which sessions changed — and the page
 asks for what it is showing. So a missed event costs a stale row until the next one, never a

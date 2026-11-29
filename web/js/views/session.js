@@ -770,7 +770,7 @@ export function mount(main, route, ctx) {
   async function openBrief(opener) {
     let brief = '';
     let ctrl = null;
-    const body = h('div', { class: 'panel-body' });
+    const body = h('div', { class: 'brief-body' });
     const copy = copyButton(() => brief, 'Copy the brief');
     copy.classList.add('btn');
     const closeBtn = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close the brief' }, icon('x'));

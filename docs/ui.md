@@ -249,7 +249,8 @@ of their own, and are found on their own pages. It is `f`, or the glass in the s
 from the bottom of a phone's screen — with a button that copies it whole. It covers the latest
 turn; or, chosen above it, the turn in view and every turn after it (*From #7*), since what to
 hand over is where the reader has got to as often as where the session ended; or the whole
-session.
+session. A sheet scrolls by itself — a wheel, a finger, or the arrow keys, Page Up, Page Down,
+Home and End with the focus in it — and the page beneath it stays where it was.
 
 ![The handoff brief](screenshots/brief.png)
 

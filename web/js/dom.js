@@ -393,9 +393,38 @@ export function modal(content, { cls = '', label, opener, onClose, scrim = true 
   };
   // What the keyboard can reach in the box: what is on screen and not turned off
   const able = () => [...box.querySelectorAll('a[href], button:not([disabled]), input, [tabindex]:not([tabindex="-1"])')].filter((el) => !el.hidden && el.getClientRects().length);
+  // The keys that scroll scroll the dialog, not the page beneath it: that page is inert,
+  // and would be found somewhere else once the dialog is closed. Where the focus is,
+  // something may scroll by itself — a list, the text of an input — and then the key is
+  // left to it.
+  const step = { ArrowDown: 48, ArrowUp: -48, PageDown: 0.9, PageUp: -0.9, End: Infinity, Home: 0 }; // a page is a share of the scroller's height
+  const scrollable = (el) => /auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1;
+  const room = (el, down) => (down ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : el.scrollTop > 0);
+  const scrollsItself = (el, key) => {
+    for (let at = el; at && at !== box; at = at.parentElement) {
+      if (scrollable(at) && (key === 'Home' || key === 'End' || room(at, key === 'ArrowDown' || key === 'PageDown'))) return true;
+    }
+    return false;
+  };
+  // scrollKey takes a scrolling key when nothing between the focus and the box scrolls by
+  // itself, and moves the dialog's own scroller: the box, or the first in it that can go that
+  // way. The page beneath stays where it was.
+  const scrollKey = (e) => {
+    if (!(e.key in step) || e.ctrlKey || e.metaKey || e.altKey) return;
+    const t = e.target;
+    if (!(t instanceof Element) || t.closest('input, textarea, select') || t.isContentEditable || scrollsItself(t, e.key)) return;
+    e.preventDefault();
+    const by = step[e.key];
+    const down = by > 0;
+    for (const el of [box, ...box.querySelectorAll('*')]) {
+      if (!scrollable(el) || (by !== Infinity && by !== 0 && !room(el, down))) continue;
+      el.scrollTop = by === Infinity ? el.scrollHeight : by === 0 ? 0 : el.scrollTop + (Math.abs(by) < 1 ? Math.round(el.clientHeight * by) : by);
+      break;
+    }
+  };
   const onKey = (e) => {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
-    if (e.key !== 'Tab') return;
+    if (e.key !== 'Tab') { scrollKey(e); return; }
     const inBox = able();
     if (!inBox.length) { e.preventDefault(); return; }
     const first = inBox[0];
@@ -426,7 +455,13 @@ export function modal(content, { cls = '', label, opener, onClose, scrim = true 
 
 // panel is what a modal is usually made of: a heading with what else is said of it and its
 // actions at the top, and a body that scrolls. Wide screens draw it at the side.
+//
+// The body that scrolls is the one made here, and what is given as body sits in it: it must
+// not be a .panel-body of its own. That would be a second scroll container with nothing of
+// its own to scroll, and its overscroll-behavior keeps a wheel and a finger from reaching
+// the one around it, so that the panel cannot be scrolled at all. The class is taken off.
 export function panel({ title, sub, actions, body, cls = '', id = 'panel-title' }) {
+  body.classList?.remove('panel-body');
   const head = h('header', { class: 'panel-head' },
     h('h2', { id }, title),
     sub && h('span', { class: 'panel-sub dim' }, sub),

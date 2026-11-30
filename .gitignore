@@ -7,3 +7,6 @@
 
 # What browser tooling leaves behind while the page is worked on
 /.playwright-mcp/
+
+# The browser tooling web/browser installs to drive the page (npm ci there)
+/web/browser/node_modules/

@@ -1,0 +1,9 @@
+{
+  "name": "asq-page-in-a-browser",
+  "description": "What TestThePageInABrowser drives the page with: see docs/development.md. The page itself needs nothing from here.",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "playwright-core": "1.62.1"
+  }
+}

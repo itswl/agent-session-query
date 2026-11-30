@@ -32,3 +32,16 @@ updates:
         patterns: ["*"]
     commit-message:
       prefix: "chore(actions)"
+
+  # What the page's test drives browsers with (web/browser): the page itself takes nothing
+  # from npm. Each version brings its own builds of the engines, so once a month is enough.
+  - package-ecosystem: "npm"
+    directory: "/web/browser"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 2
+    groups:
+      browser:
+        patterns: ["*"]
+    commit-message:
+      prefix: "chore(deps)"

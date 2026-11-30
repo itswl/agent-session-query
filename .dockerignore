@@ -6,3 +6,6 @@
 docs
 *.md
 dist
+# What drives the page in a browser for its test, and what npm installs for it there: no part
+# of the page the binary embeds
+web/browser

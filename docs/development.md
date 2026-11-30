@@ -23,6 +23,7 @@ internal/skill          the agent-sessions skill, built in: what asq skill print
                         MCP server tells of it
 internal/service        asq serve kept running: launchd, systemd, Task Scheduler
 web/                    the page: hand-written HTML, CSS and ES modules, embedded as they are
+                        (web/browser, which drives it in real browsers for its test, is not)
         │
 internal/app            the program without a face: the index, the stores, the operations
 internal/render         the record as text: lists, turns, briefs, packs, exports
@@ -240,6 +241,10 @@ steps it found, which is the quickest check that the adapter and the real format
   index. A test there checks the whole path, not a stand-in for it.
 - **Text handling** (`internal/txt`, `internal/render`) is tested with hostile input: markup in
   a title, a fence inside an output, escape sequences, key-shaped strings.
+- **The page** is tested twice. Its scripts are run in node over a small document made up for
+  them (`web/*_test.go`): what a function works out, and that every import, every reference and
+  the rules of [The page](ui.md) hold. And it is driven in real browsers, which is the only
+  test a layout, a scroll or a key reaches: [The page in a browser](#the-page-in-a-browser).
 
 A change in behaviour comes with the test that would have caught its absence.
 
@@ -251,6 +256,45 @@ asq serve --page-dir web
 
 serves `web/` from disk, re-read on every request: edit, reload. The rules the page is built
 under, and why, are in [The page](ui.md).
+
+## The page in a browser
+
+`TestThePageInABrowser` (`web/browser_test.go`) serves the page as `asq serve` does — the real
+server, with the watcher that follows the stores — over a history written for the test: twelve
+projects, two of them named past the width of a phone, a session of forty turns, and one whose
+agent is waiting on a call. `web/browser/page.mjs` then drives it with
+[Playwright](https://playwright.dev), each check in a page of its own, at a desk's size or a
+phone's. A check does one thing a person does and fails in the terms of what they would have
+seen: a menu past the edge of the screen, a sheet that does not scroll under a wheel, a finger
+or the keys, *N more* that shows no more, a turn written to a transcript that never shows. It
+fails, too, on what went wrong behind it: a script that threw, an error on the console, a
+request the server refused.
+
+```sh
+cd web/browser && npm ci && npx playwright-core install chromium   # once
+go test ./web -run TestThePageInABrowser -v
+```
+
+Without node, the package or the engine the test is skipped, and `go test ./...` passes as it
+did. The workflow runs it in Chromium, Firefox and WebKit — the last for what Safari and an
+iPhone make of the page — with the race detector on the server, and there a missing engine is
+a failure: `ASQ_BROWSERS` names the engines, and what is named must run.
+
+| | |
+|---|---|
+| `ASQ_BROWSERS=chromium,webkit` | the engines to run, each of which must be there; when not said, Chromium, or a skip |
+| `ASQ_CHECK='Brief sheet'` | only the checks whose name holds this |
+| `ASQ_PAGE_DIR=/path/to/web` | serve the page from a directory, not the one built in |
+| `ASQ_BROWSER_WAIT=10m` | say where the page is and wait so long before the checks, to look at what they see |
+
+The engines are the builds one version of `playwright-core` drives, and
+`web/browser/package-lock.json` holds that version. Installing them can remove the builds
+another Playwright on the machine uses: `PLAYWRIGHT_SKIP_BROWSER_GC=1` keeps those.
+
+A new check goes in `page.mjs` beside the ones there, and is seen to fail before it is trusted.
+For a fault that was released, that is against the page as it was: `git archive <tag> web |
+tar -x -C /tmp/old`, then `ASQ_PAGE_DIR=/tmp/old/web` — the server is today's, the page that
+release's.
 
 ## Screenshots
 

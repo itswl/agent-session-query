@@ -63,7 +63,7 @@ jobs:
       # error would ship with every Go test green. This is the parse they cannot do.
       - name: JavaScript syntax
         run: |
-          find web -name '*.js' -print0 | xargs -0 -n 1 node --check
+          find web -name node_modules -prune -o \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -n 1 node --check
 
       - name: Installer syntax
         run: sh -n install.sh
@@ -90,6 +90,36 @@ jobs:
             GOOS=${target%/*} GOARCH=${target#*/} go build ./... || exit 1
             GOOS=${target%/*} GOARCH=${target#*/} go vet ./... || exit 1
           done
+
+  # The page in real browsers (web/browser_test.go). The tests above try its scripts in node,
+  # over a document made up for them, and no layout, scroll or key reaches such a test: a
+  # sheet that would not scroll, a menu that opened off the screen and a button that showed
+  # nothing more were each released and found by hand. Chromium, Firefox, and WebKit for
+  # what Safari and an iPhone make of the page. The server is the real one, run with the
+  # race detector while the browsers ask of it.
+  page:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # What drives the browsers, at the version web/browser/package-lock.json holds, and the
+      # builds of the engines that version drives, with the libraries they need
+      - name: Browsers
+        working-directory: web/browser
+        run: |
+          npm ci --ignore-scripts
+          npx playwright-core install --with-deps chromium firefox webkit
+
+      - name: The page in a browser
+        env:
+          ASQ_BROWSERS: chromium,firefox,webkit
+        run: go test -race -count=1 -run TestThePageInABrowser -v ./web/
 
   # The two images. Nothing else builds them before a tag does, and the published one is
   # put together there from files only that workflow has: a COPY that finds nothing, or

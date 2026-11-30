@@ -231,10 +231,13 @@ HTTP `path` must be whole, and under a directory a session ran in — `GET /api/
 them — however that directory is spelled, through a link or not; a link inside one that leads
 out of it does not count, since where git would run is what is judged. The server would run git
 wherever it is told, and a token to read the history is not a key to every repository on the
-machine. It is a rule of what the token covers, not a wall: a session once run in a home
-directory puts every file under it in reach of anyone with the token. A path or a line that is
-not there is `400`, in asq's words or git's; git missing from the machine is `500`. The `why`
-tool of [the MCP endpoint](mcp.md#the-tools) holds `path` to the same rule.
+machine: so a session run in a home directory, or in one above it, counts only for the
+repository that directory is in itself — a home kept in git — and not for every repository
+beneath it. It is a rule of what the token covers, not a wall: a session run in a folder of
+repositories puts each of them in reach of anyone with the token. A path the rule leaves out,
+and a path or a line that is not there, are `400`, in asq's words or git's; git missing from
+the machine is `500`. The `why` tool of [the MCP endpoint](mcp.md#the-tools) holds `path` to
+the same rule.
 
 All take the list's filters. A usage row is
 `{"key", "sessions", "calls", "usage": {"input", "output", "cacheRead", "cacheWrite", "reasoning"}, "total", "cacheHit"}`

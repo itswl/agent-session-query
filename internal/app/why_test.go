@@ -229,6 +229,96 @@ func TestWhyOverHTTP(t *testing.T) {
 	}
 }
 
+// A session run in a home directory — an agent started in ~ to ask something in passing —
+// would put every repository of the account in reach of a token, and so would one run above
+// it. Over HTTP such a directory counts only for the repository it is in itself: a home kept
+// in git and the files of that, not the repositories beneath it. A session run in a folder
+// of repositories brings them in reach as any directory does, and the command line is held
+// to none of it.
+func TestASessionRunInAHomeBringsOnlyItsOwnRepositoryInReach(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git on the PATH")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	write := func(file, text string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	// committed makes a repository of dir with one line of name committed in it
+	committed := func(dir, name string) string {
+		t.Helper()
+		file := write(filepath.Join(dir, name), "a line of "+filepath.Base(dir))
+		git(t, dir, "init", "-q")
+		git(t, dir, "add", name)
+		git(t, dir, "commit", "-q", "-m", "notes")
+		return file
+	}
+	aside := committed(filepath.Join(home, "src", "api"), "notes.md")            // no session ran in it, nor above it short of the home
+	folder := committed(filepath.Join(home, "work", "site"), "notes.md")         // a session ran in the folder it is in
+	beside := committed(filepath.Join(filepath.Dir(home), "beside"), "notes.md") // under nothing but the directory above the home
+
+	h := fixture.Write(t)
+	claudeSession(t, h, "9999aaaa-0000-4000-8000-0000000000a1", home, "what is in here?", "src work", "Two folders.")
+	claudeSession(t, h, "9999aaaa-0000-4000-8000-0000000000a2", filepath.Dir(home), "and above it?", "beside", "One more.")
+	claudeSession(t, h, "9999aaaa-0000-4000-8000-0000000000a3", filepath.Join(home, "work"), "list the sites", "site", "One site.")
+	a, err := app.Open(h.Config(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	ctx := context.Background()
+	if _, err := a.Sync(ctx, index.SyncOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	outOfReach := func(err error) bool {
+		var r app.Refused
+		return errors.As(err, &r) && strings.Contains(err.Error(), "ran in but a home directory or one above it") &&
+			strings.Contains(err.Error(), "from a shell asq why answers")
+	}
+
+	for name, path := range map[string]string{
+		"a repository under the home that no session ran in":   aside,
+		"a path there whose directory is not there":            filepath.Join(home, "src", "gone", "notes.md"),
+		"a repository under the directory above the home only": beside,
+	} {
+		if why, err := a.WhyOverHTTP(ctx, path, 1); !outOfReach(err) || why.Text != "" || why.Commit != "" {
+			t.Errorf("%s = %+v, %v: want it out of reach, and nothing of the file said", name, why.Blame, err)
+		}
+	}
+	if why, err := a.WhyOverHTTP(ctx, folder, 1); err != nil || why.Text != "a line of site" || why.Commit == "" {
+		t.Errorf("a repository in a folder a session ran in = %+v, %v", why.Blame, err)
+	}
+	// The command line, and a server on stdio, are asked by someone at this machine's shell
+	if why, err := a.Why(ctx, aside, 1); err != nil || why.Text != "a line of api" {
+		t.Errorf("asked as the command line asks = %+v, %v", why.Blame, err)
+	}
+
+	// A home kept in git: the home's own files are in reach, what git does not know of them
+	// is git's to say, and the repository beneath it is another one still
+	own := committed(home, "todo.md")
+	if why, err := a.WhyOverHTTP(ctx, own, 1); err != nil || why.Text != "a line of "+filepath.Base(home) || why.Commit == "" {
+		t.Errorf("a file of a home kept in git = %+v, %v", why.Blame, err)
+	}
+	loose := write(filepath.Join(home, "loose.md"), "not added")
+	if _, err := a.WhyOverHTTP(ctx, loose, 1); err == nil || outOfReach(err) || !strings.HasPrefix(err.Error(), "git blame: ") {
+		t.Errorf("a file of the home's that git does not know = %v, want git's word of it", err)
+	}
+	if _, err := a.WhyOverHTTP(ctx, aside, 1); !outOfReach(err) {
+		t.Errorf("a repository under a home kept in git = %v, want it out of reach still", err)
+	}
+	if why, err := a.WhyOverHTTP(ctx, folder, 1); err != nil || why.Text != "a line of site" {
+		t.Errorf("a repository in a folder a session ran in, the home kept in git = %+v, %v", why.Blame, err)
+	}
+}
+
 // What git refuses is the caller's to set right — on the command line's terms too, since
 // the HTTP API answers it 400 — and it is the caller's wherever the file is: not committed
 // at all is not a repository, and one that names no file names none.

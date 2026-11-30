@@ -105,10 +105,15 @@ the directory the server was started in, as on the command line. Over HTTP nothi
 directory a relative path would be in, and the server would run git wherever it is told: there
 `path` must be whole, and under a directory a session ran in — which `projects` lists — however
 that directory is spelled, through a link or not; a link inside one that leads out of it does
-not count, since where git would run is what is judged. It is a rule of what a token to the
-history covers, not a wall: a session once run in a home directory puts every file under it in
-reach of anyone with the token. A path that breaks the rule is an error saying so, as are a line
-the file has not and a file in no repository, in git's words.
+not count, since where git would run is what is judged. A home directory is the exception, and
+so is a directory above one: nearly every repository of the account is under it, and a session
+once run there — an agent started in `~` to ask something in passing — would put them all in
+reach. Such a directory counts only for the repository it is in itself, a home kept in git, and
+not for the repositories beneath it; a session run in one of those brings it in reach as any
+directory does. It is a rule of what a token to the history covers, not a wall: a session run
+in a folder of repositories puts each of them in reach of anyone with the token. A path that
+breaks the rule is an error saying so, as are a line the file has not and a file in no
+repository, in git's words.
 
 `keep` is the one tool that is not read-only, and it is told apart in every way a client can
 see. Its annotations say `readOnlyHint: false`, `destructiveHint: false` and `idempotentHint: true`:

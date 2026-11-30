@@ -48,7 +48,7 @@ var Spec = sources.Spec{
 	Movable:    true,
 	Resume:     "claude --resume",
 	ResumeHere: true,
-	Reads:      5,
+	Reads:      6,
 	Store:      "~/.claude/projects/<project>/<session>.jsonl",
 	// Claude Code sweeps every project after a session starts; from v2.1.248 it keeps the
 	// sessions started or last continued in Claude Desktop or Cowork, unless
@@ -197,6 +197,7 @@ type part struct {
 	Thinking  string          `json:"thinking"`
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
+	Server    string          `json:"server_name"` // of an mcp_tool_use: the MCP server the tool is of
 	Input     json.RawMessage `json:"input"`
 	ToolUseID string          `json:"tool_use_id"`
 	Content   json.RawMessage `json:"content"`
@@ -950,6 +951,15 @@ func assistantBlocks(r *row, unread func(kind string)) []transcript.Block {
 			}
 		case "tool_use":
 			out = append(out, transcript.CallOf(p.ID, p.Name, p.Input))
+		case "mcp_tool_use":
+			// A tool of an MCP server that the model's provider called, Claude Code taking
+			// no part: the call is a block of the model's own message, and so is what came
+			// back. It is a call like any other, named as Claude Code names the tools of a
+			// server it calls itself
+			out = append(out, transcript.CallOf(p.ID, mcpTool(p.Server, p.Name), p.Input))
+		case "mcp_tool_result":
+			text, files := resultText(p.Content, unread)
+			out = append(out, transcript.ResultOf(p.ToolUseID, "", text, transcript.Outcome{Status: transcript.StatusOf(p.IsError)}).With(files...))
 		case "redacted_thinking":
 			// Thinking the API sent encrypted: there is no text in it to read
 		case "fallback":
@@ -962,6 +972,16 @@ func assistantBlocks(r *row, unread func(kind string)) []transcript.Block {
 		}
 	}
 	return out
+}
+
+// mcpTool names a tool of an MCP server as Claude Code names the ones it calls itself,
+// mcp__<server>__<tool>, so that a tool is listed and filtered the same whoever called it. A
+// block that names no server keeps the tool's own name.
+func mcpTool(server, name string) string {
+	if server == "" {
+		return name
+	}
+	return "mcp__" + server + "__" + name
 }
 
 func (s *Source) userBlocks(r *row, unread func(kind string)) []transcript.Block {

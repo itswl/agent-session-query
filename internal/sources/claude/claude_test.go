@@ -258,6 +258,78 @@ func TestHowACallEnded(t *testing.T) {
 	}
 }
 
+// A tool of an MCP server that the model's provider called itself, Claude Code taking no
+// part, is written as blocks of the model's own message, a row each: the call
+// (mcp_tool_use), which names its server beside the tool, and what came back
+// (mcp_tool_result), which may follow other calls and words of the same response. They are a
+// call and its result like any other: the tool named as Claude Code names one it calls
+// itself, so that both are listed and filtered alike, and one that failed a failure of the
+// turn.
+func TestAToolTheProviderCalled(t *testing.T) {
+	// The rows of one response, as Claude Code writes them: each block its own row, and
+	// the response's end, a call of Claude Code's own, said on every one
+	block := func(uuid, ts string, content M) M {
+		row := assistantRow(uuid, ts, "msg_1", M{"input_tokens": 12, "output_tokens": 90}, content)
+		row["message"].(M)["stop_reason"] = "tool_use"
+		return row
+	}
+	rows := []any{
+		userRow("u1", "2026-10-01T10:00:00Z", "read the two pages and say what changed"),
+		block("a1", "2026-10-01T10:00:01Z", M{"type": "text", "text": "Reading both."}),
+		block("a2", "2026-10-01T10:00:02Z", M{"type": "mcp_tool_use", "id": "call_1", "name": "webReader", "server_name": "web_reader",
+			"input": M{"url": "https://example.com/a", "return_format": "markdown"}}),
+		block("a3", "2026-10-01T10:00:03Z", M{"type": "mcp_tool_use", "id": "call_2", "name": "webReader", "server_name": "web_reader",
+			"input": M{"url": "https://example.com/b"}}),
+		block("a4", "2026-10-01T10:00:05Z", M{"type": "mcp_tool_result", "tool_use_id": "call_1", "is_error": false,
+			"content": []M{{"type": "text", "text": "# A\nthe first page"}}}),
+		block("a5", "2026-10-01T10:00:06Z", M{"type": "text", "text": "One more."}),
+		block("a6", "2026-10-01T10:00:07Z", M{"type": "mcp_tool_result", "tool_use_id": "call_2", "is_error": true,
+			"content": []M{{"type": "text", "text": "fetch failed: 404"}}}),
+		// A block that names no server, and an answer that is a string and not a list
+		block("a7", "2026-10-01T10:00:08Z", M{"type": "mcp_tool_use", "id": "call_3", "name": "lookup", "input": M{"q": "b"}}),
+		block("a8", "2026-10-01T10:00:09Z", M{"type": "mcp_tool_result", "tool_use_id": "call_3", "content": "nothing found"}),
+		// And a tool of a server Claude Code called itself, in the same response
+		block("a9", "2026-10-01T10:00:10Z", M{"type": "tool_use", "id": "toolu_1", "name": "mcp__web_reader__webReader", "input": M{"url": "https://example.com/c"}}),
+		userRow("u2", "2026-10-01T10:00:12Z", []M{{"type": "tool_result", "tool_use_id": "toolu_1", "content": "# C"}}),
+		assistantRow("a10", "2026-10-01T10:00:15Z", "msg_2", M{"input_tokens": 3, "output_tokens": 9},
+			M{"type": "text", "text": "The first page is there; the second is gone."}),
+	}
+	root := t.TempDir()
+	sourcetest.Write(t, filepath.Join(root, "proj", "sess-1.jsonl"), rows...)
+	s := sourcetest.One(t, Spec.Open(root))
+	sourcetest.Invariants(t, s)
+	sourcetest.NothingUnread(t, s)
+
+	turn := s.Turn(t, 1)
+	if got, want := sourcetest.Kinds(turn), "prompt reply tool tool reply tool tool reply"; got != want {
+		t.Errorf("the turn's items = %q, want %q", got, want)
+	}
+	want := []struct{ name, input, output, status string }{
+		{"mcp__web_reader__webReader", "https://example.com/a", "# A\nthe first page", model.StatusOK},
+		{"mcp__web_reader__webReader", "https://example.com/b", "fetch failed: 404", model.StatusError},
+		{"lookup", `"q"`, "nothing found", model.StatusOK},
+		{"mcp__web_reader__webReader", "https://example.com/c", "# C", model.StatusOK},
+	}
+	tools := sourcetest.Tools(turn)
+	if len(tools) != len(want) {
+		t.Fatalf("%d calls, want %d", len(tools), len(want))
+	}
+	for i, w := range want {
+		tool := tools[i]
+		if tool.Name != w.name || !strings.Contains(string(tool.Input), w.input) || !tool.Done || tool.Output != w.output || tool.Status != w.status {
+			t.Errorf("call %d = %s %s, done %v, %q, %s; want %s with %s, done, %q, %s", i+1, tool.Name, tool.Input, tool.Done, tool.Output, tool.Status, w.name, w.input, w.output, w.status)
+		}
+	}
+	if turn.Failures != 1 {
+		t.Errorf("failures = %d, want the one call that failed", turn.Failures)
+	}
+	// The response is one model call, whatever was called in it, and the turn's answer is
+	// what the model said last
+	if len(turn.Calls) != 2 || turn.Answer != "The first page is there; the second is gone." {
+		t.Errorf("model calls = %d, answer = %q", len(turn.Calls), turn.Answer)
+	}
+}
+
 func TestSavedOutputIsReadInPlaceOfItsStub(t *testing.T) {
 	root := t.TempDir()
 	saved := filepath.Join(root, "proj", "sess-1", "tool-results", "toolu_9.txt")

@@ -105,7 +105,11 @@ and workflow agents are read as sessions beneath the one they ran in, tied to th
 started them. A response written as several rows is one model call. A forked agent opens with a
 copy of its parent's conversation; those rows are marked inherited and counted nowhere. Tool
 output that Claude Code saved to a file beside the transcript is read in place of the stub left
-in it. Slash commands, hook output, task notifications and compaction summaries are context or
+in it. A tool of an MCP server that the model's provider called itself, with no part taken by
+Claude Code, is written as blocks of the model's own message (`mcp_tool_use`,
+`mcp_tool_result`): it is a call and its result like any other, named as Claude Code names a
+tool of a server it calls itself, `mcp__<server>__<tool>`, so that `--tool` finds both alike.
+Slash commands, hook output, task notifications and compaction summaries are context or
 events, not asks. Another model answering in place of the one asked for — after it refused, when
 it failed or is not available, or when using it needed a consent the person did not give — is a
 `model_change` event in the turn, in Claude Code's words. The session's own cost, when Claude

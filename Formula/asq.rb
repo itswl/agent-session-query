@@ -2,28 +2,28 @@
 class Asq < Formula
   desc "Search, read and hand over the session history of every agent CLI"
   homepage "https://github.com/itswl/agent-session-query"
-  version "1.6.12"
+  version "1.6.13"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/itswl/agent-session-query/releases/download/v1.6.12/asq-darwin-arm64.tar.gz"
-      sha256 "35f179f4cc1104a48a23ab155a6d6e6accabc1f94ad126077f6e4de1b1ac702f"
+      url "https://github.com/itswl/agent-session-query/releases/download/v1.6.13/asq-darwin-arm64.tar.gz"
+      sha256 "11d35e112a362efb57e941217482d68a4b2b220ad1faa6e4eeef4f326455428d"
     end
     on_intel do
-      url "https://github.com/itswl/agent-session-query/releases/download/v1.6.12/asq-darwin-amd64.tar.gz"
-      sha256 "59d67726f82d37009f97956cb8b83b2582c7430aae0557869f4d5e6faa8f1eaa"
+      url "https://github.com/itswl/agent-session-query/releases/download/v1.6.13/asq-darwin-amd64.tar.gz"
+      sha256 "6119d603fbfc5c771afdd053c995dba949ba1a5ebd0fddec3c5bc39f9b80cdbf"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/itswl/agent-session-query/releases/download/v1.6.12/asq-linux-arm64.tar.gz"
-      sha256 "d54f47a806d90a247aafaa5d4a7a5c344ad5f41e09b2f0f3b1c685d46b16c33f"
+      url "https://github.com/itswl/agent-session-query/releases/download/v1.6.13/asq-linux-arm64.tar.gz"
+      sha256 "5bc5078b6a43025cd9f7ad2ddec66e7a83c7d07652ab8d81f7d893c5d09151bd"
     end
     on_intel do
-      url "https://github.com/itswl/agent-session-query/releases/download/v1.6.12/asq-linux-amd64.tar.gz"
-      sha256 "a7905105f4779071afa76a6b5c6fbbde6687b4996daaca9054f9ba0822c375e6"
+      url "https://github.com/itswl/agent-session-query/releases/download/v1.6.13/asq-linux-amd64.tar.gz"
+      sha256 "6cdafeac43033613f7f27e47aee4ab6674ee26a615302c4df62e76305d5a0c5c"
     end
   end
 

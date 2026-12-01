@@ -102,6 +102,11 @@ const session = async (page) => {
   await page.goto(BASE + '/s/' + LONG);
   await page.locator('.turn').first().waitFor();
 };
+// settled waits for a view to say its name and to have drawn what it was waiting for
+const settled = async (page, path, heading) => {
+  await until(page, `the view at ${path} never said ${heading}`, (heading) => document.querySelector('#main h1')?.textContent.trim() === heading, heading);
+  await until(page, 'the view stayed busy', () => !document.querySelector('#main [aria-busy="true"]') && !document.querySelector('#shell').hidden);
+};
 // The page is never wider than the window: on a phone a wider page is drawn smaller
 const notWider = (page) =>
   page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
@@ -112,8 +117,7 @@ for (const size of [DESK, PHONE]) {
   for (const [path, heading] of [['/', 'Now'], ['/digest', 'Digest'], ['/failures', 'Failures'], ['/files', 'Files'], ['/usage', 'Usage']]) {
     await check(`${heading} comes up`, size, async (page) => {
       await page.goto(BASE + path);
-      await until(page, `the view at ${path} never said ${heading}`, (heading) => document.querySelector('#main h1')?.textContent.trim() === heading, heading);
-      await until(page, 'the view stayed busy', () => !document.querySelector('#main [aria-busy="true"]') && !document.querySelector('#shell').hidden);
+      await settled(page, path, heading);
       const frame = await page.evaluate(() => {
         const shown = (id) => document.getElementById(id).getClientRects().length > 0;
         return { rail: shown('rail'), bar: shown('appbar'), tabs: shown('tabbar') };
@@ -128,6 +132,64 @@ for (const size of [DESK, PHONE]) {
     const turns = await page.locator('.turn').count();
     must(turns >= 40, `the session shows ${turns} turns of its forty`);
     must(await notWider(page), 'the page is wider than the window');
+  });
+}
+
+// ---- the page never writes out a value it did not have ----
+
+// A value a view never had, written out, says "undefined" where a table or a figure should
+// be: Usage did, in every window but all time, from v1.6.0 to v1.6.12. Every view is read in
+// every window, its text and what its titles, labels and links say; nothing in the history
+// the test wrote holds such a word.
+const STRAY = /\b(?:undefined|null|NaN|Infinity)\b|\[object \w+\]/;
+// stray says where the page writes out such a word, and after which heading; nothing when
+// it writes out none
+const stray = async (page, where) => {
+  const found = await page.evaluate((source) => {
+    const word = new RegExp(source);
+    const found = [];
+    let heading = 'the top';
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (n) =>
+      n.nodeType === Node.ELEMENT_NODE && n.matches('script, style, noscript, template') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (n.nodeType === Node.TEXT_NODE) {
+        if (word.test(n.data)) found.push(`“${n.data.trim().slice(0, 40)}” after ${heading}`);
+        continue;
+      }
+      if (/^H[1-3]$/.test(n.tagName)) heading = `“${n.textContent.trim().slice(0, 40)}”`;
+      for (const name of ['title', 'aria-label', 'href', 'placeholder', 'alt']) {
+        const value = n.getAttribute(name);
+        if (value && word.test(value)) found.push(`a ${n.localName}'s ${name} “${value.slice(0, 40)}” after ${heading}`);
+      }
+    }
+    return found;
+  }, STRAY.source);
+  const times = new Map();
+  for (const said of found) times.set(said, (times.get(said) || 0) + 1);
+  return found.length ? `${where} says ` + [...times].slice(0, 3).map(([said, n]) => (n > 1 ? `${said} (${n} times)` : said)).join(', ') : '';
+};
+
+for (const size of [DESK, PHONE]) {
+  for (const [path, heading] of [['/digest', 'Digest'], ['/failures', 'Failures'], ['/files', 'Files'], ['/usage', 'Usage']]) {
+    await check(`${heading} writes out nothing it did not have, in any window`, size, async (page) => {
+      const wrong = [];
+      // the view's own window first, then each a person can choose
+      for (const since of ['', '24h', '7d', '30d', 'all']) {
+        const at = path + (since && '?since=' + since);
+        await page.goto(BASE + at);
+        await settled(page, at, heading);
+        wrong.push(await stray(page, at));
+      }
+      must(!wrong.some(Boolean), wrong.filter(Boolean).join('; '));
+    });
+  }
+  await check('Now and a session write out nothing they did not have', size, async (page) => {
+    await board(page);
+    await settled(page, '/', 'Now');
+    const wrong = [await stray(page, '/')];
+    await session(page);
+    wrong.push(await stray(page, 'the session'));
+    must(!wrong.some(Boolean), wrong.filter(Boolean).join('; '));
   });
 }
 

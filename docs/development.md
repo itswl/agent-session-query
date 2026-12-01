@@ -266,9 +266,9 @@ agent is waiting on a call. `web/browser/page.mjs` then drives it with
 [Playwright](https://playwright.dev), each check in a page of its own, at a desk's size or a
 phone's. A check does one thing a person does and fails in the terms of what they would have
 seen: a menu past the edge of the screen, a sheet that does not scroll under a wheel, a finger
-or the keys, *N more* that shows no more, a turn written to a transcript that never shows. It
-fails, too, on what went wrong behind it: a script that threw, an error on the console, a
-request the server refused.
+or the keys, *N more* that shows no more, a turn written to a transcript that never shows,
+`undefined` where a table should be. It fails, too, on what went wrong behind it: a script that
+threw, an error on the console, a request the server refused.
 
 ```sh
 cd web/browser && npm ci && npx playwright-core install chromium   # once

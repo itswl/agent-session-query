@@ -1,7 +1,7 @@
 // What the model calls consumed: rolling windows, the last thirty days, and where and when it
 // went in the window chosen.
 
-import { h, mark, skeleton, errorBox, stale } from '../dom.js';
+import { h, fill, mark, skeleton, errorBox, stale } from '../dom.js';
 import { api, qs, last, sessionHref } from '../api.js';
 import { coalesce } from '../live.js';
 import * as f from '../format.js';
@@ -59,7 +59,9 @@ export function mount(main, route, ctx) {
 
   function render() {
     const r = state.report;
-    body.replaceChildren(
+    // fill, not replaceChildren: a table the window has none of, by month in thirty days, is
+    // undefined here, and replaceChildren would write it out as the word
+    fill(body,
       // Every window at once, whichever is chosen: what each consumed, the chosen one marked
       // as the one the tables below add up to — and each the way to choose it
       h('div', { class: 'kpis' }, r.windows.map((w) => h('a', { class: ['kpi', w.key === since ? 'on' : ''], href: href({ since: w.key }), 'aria-current': w.key === since ? 'true' : null },

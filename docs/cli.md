@@ -95,6 +95,7 @@ without opening each.
 | `ask:deploy` | the person's ask has the word; also `reply:` `thinking:` `tool:` (a tool's input) `output:` (a tool's output) `title:` (the session's title) |
 | `rebind` | any word *starting* with it — bare words are prefixes |
 | `retries` | … or any other form of the same English word: `retried`, `retry`, `retrying` |
+| `cafe` | … with or without the marks on its Latin letters: `Café`; and `café` finds `cafe` |
 | `3f9c2ab4e5f6…` | a commit's id, as long as it is given: also the turn whose `git commit` printed seven characters of it |
 | `数据库` | the characters appear together, in any position |
 

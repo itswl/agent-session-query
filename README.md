@@ -232,6 +232,7 @@ tools are held.
 `title:` to confine a word to one part of a turn or to the session's title. Bare words match as
 prefixes (`rebind` finds `rebinding`) and in their other English forms (`retries` finds
 `retried`), and a commit's whole id finds the turn whose `git commit` printed the start of it.
+The marks on Latin letters do not matter: `cafe` finds `Café`, and `résumé` finds `resume`.
 Chinese, Japanese, Korean and Thai are matched by substring: `asq search 数据库` works. In the
 scripts whose vowel signs are combining marks — Devanagari, Bengali, Tamil and the rest of that
 family — a word is a word, as in Latin text: `asq search किताब` finds किताब, and कम does not

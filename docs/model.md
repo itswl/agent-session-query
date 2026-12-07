@@ -244,7 +244,8 @@ and the next command rebuilds it from the stores.
   Lao, Khmer, Myanmar) are indexed a character at a time, so a query matches as a substring. A
 combining mark is part of its word, so the scripts whose vowel signs are marks — Devanagari,
 Bengali, Tamil and the rest of that family — are indexed a word at a time, as text in Latin
-letters is. A
+letters is. The marks on Latin letters are taken off, in what is said and in what is
+looked for alike — `cafe` is `Café` — and the place a hit is shown at is found the same way. A
   release that keeps these words differently writes them again from what the index holds, at
   its first sync, and an older `asq` sharing the file goes on using it.
 

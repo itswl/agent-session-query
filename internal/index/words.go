@@ -466,6 +466,7 @@ type needle struct {
 	stem   string   // the word's stem; "" when the term is not a word alone
 	id     bool     // a commit's id, found too by a word that is the start of it
 	term   string   // the term it is of, as typed
+	bare   *needle  // the needle without the marks on its Latin letters, when it has any
 }
 
 // needles are the query's positive terms as text to look for when cutting a snippet.
@@ -482,6 +483,10 @@ func (q Query) needles() []needle {
 		}
 		if !t.Exact && len(toks) == 1 && commitID(toks[0]) {
 			n.text, n.id = toks[0], true
+		}
+		if marked(t.Text) {
+			text, _ := folded(t.Text)
+			n.bare = &needle{text: text, toks: tokens(text), prefix: n.prefix, term: n.term}
 		}
 		out = append(out, n)
 	}
@@ -571,14 +576,30 @@ func runeOffset(s string, n int) int {
 
 // find is where in text the needle first is: the typed form, where it stands as the words
 // table would find it, or failing that its words one after another, whatever is between
-// them — session_query is session-query — or a word whose stem is the needle's. word is the
-// form found, when it is not the typed one.
+// them — session_query is session-query — either of them as the table compares them, with
+// the marks off Latin letters — cafe is Café — or a word whose stem is the needle's. word is
+// the form found, when it is not the typed one.
 func (n needle) find(text string) (at, size int, word string) {
 	if at, size := n.findTyped(text); at >= 0 {
 		return at, size, ""
 	}
 	if at, size := n.findWords(text); at >= 0 {
 		return at, size, ""
+	}
+	if n.bare != nil || marked(text) {
+		b := n.bare
+		if b == nil {
+			b = &n
+		}
+		plain, from := folded(text)
+		at, size := b.findTyped(plain)
+		if at < 0 {
+			at, size = b.findWords(plain)
+		}
+		if at >= 0 {
+			lo, hi := int(from[at]), int(from[at+size])
+			return lo, hi - lo, text[lo:hi]
+		}
 	}
 	if n.id {
 		// The id cut short: a word of at least seven characters that it begins with

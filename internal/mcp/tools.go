@@ -88,6 +88,7 @@ var tools = []tool{
 		about: "Full-text search over every turn of every session: what was asked, what the agent replied and thought, the tools it called and what they printed, and the session's title, searched with its first turn. " +
 			"Returns the matching turns, best first, each with its ref (store/id#turn), how the turn ended (✓ no call failed, or each that did the same command passed later: ✓ 1 failed, passed later; ✗N failed, and how many of those passed later; ✗ error, with the error the turn's work ended on; ⚠ interrupted), the lines the words were found in — each ending with the step it is in, [2], which read takes as seq — and the turn's final answer. " +
 			"With session, only that one session's own turns are searched, archived or not, and all of them: per_session is not applied unless it is given. " +
+			"Without it, the conversation asking is left out when its client names it (Codex in each call, Claude Code to a server it starts on stdio): it holds the words just asked for. Where it holds turns that match, the answer says so; session=\"this\" searches it. " +
 			"When no turn holds every word, it says which words no turn holds at all and returns the turns that hold the most of them, marked as partial matches, each with the words it lacks — " +
 			"and when the filters given left out turns that match whole, how many, and which filter to drop to see them. " +
 			"Use it for \"how did I solve this before\", \"where did that error come up\", \"which session touched X\". " +
@@ -648,6 +649,13 @@ func runSearch(ctx context.Context, s *Server, a *args) (string, error) {
 		return "", err
 	}
 	f.SID = one.SID()
+	if !inOne {
+		// The conversation asking holds the words it was just told: it is left out, when its
+		// client says which it is, and the answer says so if it matched
+		if f.Except, err = s.asking(ctx, a.who); err != nil {
+			return "", err
+		}
+	}
 	per := a.num("per_session", 3)
 	// Find wants all of a session: the bound on turns of one session, which keeps one
 	// session from filling a page, is not put on a search of one session unless it is asked

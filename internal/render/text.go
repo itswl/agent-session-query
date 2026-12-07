@@ -223,6 +223,8 @@ func Hits(w io.Writer, res index.SearchResult, offset int, st Style) {
 		none = "No turn the filters select"
 	} else if o != nil {
 		none = "No turn outside archived sessions"
+	} else if len(res.LeftOut) > 0 {
+		none = "No other turn"
 	}
 	if len(res.Hits) == 0 {
 		if len(res.Missing) > 0 {
@@ -231,6 +233,7 @@ func Hits(w io.Writer, res index.SearchResult, offset int, st Style) {
 			fmt.Fprintf(w, "%s matches.\n", none)
 		}
 		outside(w, res.Outside, st)
+		leftOut(w, res.LeftOut, st)
 		return
 	}
 	if p := res.Partial; p != nil {
@@ -240,16 +243,31 @@ func Hits(w io.Writer, res index.SearchResult, offset int, st Style) {
 		}
 		fmt.Fprintln(w, line+".")
 		outside(w, res.Outside, st)
+		leftOut(w, res.LeftOut, st)
 		fmt.Fprintln(w, st.Warn(fmt.Sprintf("Partial matches, closest first: %s in %s, the closest holding %d of the %d.",
 			plural(res.Total, "turn"), plural(res.Sessions, "session"), p.Held, p.Words)))
 	} else {
 		fmt.Fprintln(w, st.dim(fmt.Sprintf("%s in %s", plural(res.Total, "turn"), plural(res.Sessions, "session"))))
+		leftOut(w, res.LeftOut, st)
 	}
 	for i, h := range res.Hits {
 		hit(w, offset+i+1, h, st)
 	}
 	if shown := offset + len(res.Hits); shown < res.Total {
 		fmt.Fprintln(w, st.dim(fmt.Sprintf("\n… more turns match: %s %d for the next page, or narrow the search", st.opt("offset"), shown)))
+	}
+}
+
+// leftOut says which of the sessions a search left out by name hold turns it matches: the
+// session it was run from, which holds the words just asked for, and what searches it.
+func leftOut(w io.Writer, left []index.LeftOut, st Style) {
+	for _, l := range left {
+		verb := "match"
+		if l.Turns == 1 {
+			verb = "matches"
+		}
+		fmt.Fprintf(w, "Left out: %s, the session this search was run from — %s of it %s; %s %s searches it.\n",
+			l.Ref, plural(l.Turns, "turn"), verb, st.opt("session"), l.Ref)
 	}
 }
 

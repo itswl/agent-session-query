@@ -121,6 +121,34 @@ func (a *App) Self(ctx context.Context, source, id string, dirs []string) (Self,
 	return self, nil
 }
 
+// Asking is the sessions the agents a command was run from say ran it, in the variables
+// their CLIs set in the environment of the commands they run (Spec.SessionVars), as getenv
+// reads them: each session the index has by that id, of that CLI. An agent started from
+// another's shell inherits that one's variable, and the session it was started from is
+// named too. A session is never taken for one of these by where it ran: one another agent
+// wrote there may have nothing to do with the command. None, when no variable is set or
+// none names a session this asq reads.
+func (a *App) Asking(ctx context.Context, getenv func(string) string) ([]index.Session, error) {
+	var out []index.Session
+	for _, spec := range catalog.All {
+		for _, name := range spec.SessionVars {
+			id := strings.TrimSpace(getenv(name))
+			if id == "" {
+				continue
+			}
+			self, err := a.Self(ctx, spec.Name, id, nil)
+			switch {
+			case errors.Is(err, index.ErrNotFound):
+			case err != nil:
+				return nil, err
+			case self.ByID && !slices.ContainsFunc(out, func(s index.Session) bool { return s.SID() == self.SID() }):
+				out = append(out, self.Session)
+			}
+		}
+	}
+	return out, nil
+}
+
 // latestOf is the session its CLI goes on writing under the id s has: s itself, or where
 // the CLI goes on with a session in a file of its own under that id, the latest of those.
 // A Codex thread reverted goes on in a rollout its adapter names <thread>_<rollout>, and

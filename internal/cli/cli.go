@@ -323,6 +323,17 @@ func cmdSearch(ctx context.Context, args []string, io *streams) error {
 		return usageError{err}
 	}
 	f.SID = one.SID()
+	if *session == "" {
+		// The session an agent ran this from holds the words it was just told: it is left
+		// out, when the agent's CLI says which it is, and the answer says so if it matched
+		asking, err := a.Asking(ctx, os.Getenv)
+		if err != nil {
+			return err
+		}
+		for _, s := range asking {
+			f.Except = append(f.Except, s.SID())
+		}
+	}
 	if *per == 0 {
 		*per = -1
 	}

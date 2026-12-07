@@ -86,7 +86,7 @@ nothing says, and the answer is an error saying so.
 
 | tool | answers | key arguments |
 |---|---|---|
-| `search` | Where was this said? The turns that match, best first, each with how it ended, the lines the words were found in — each ending with the step it is in — and its answer — or, when no turn holds every word, the closest, marked with what each lacks, and how many turns the filters given left out that match whole. With `session`, one session alone, as the page's *find in session* | `query` ([syntax](cli.md#finding)), `session`, `recent`, `per_session`, `archived` |
+| `search` | Where was this said? The turns that match, best first, each with how it ended, the lines the words were found in — each ending with the step it is in — and its answer — or, when no turn holds every word, the closest, marked with what each lacks, and how many turns the filters given left out that match whole. The conversation asking is left out when its client names it. With `session`, one session alone, as the page's *find in session* | `query` ([syntax](cli.md#finding)), `session`, `recent`, `per_session`, `archived` |
 | `sessions` | What was worked on, and which agents wait on the person? Recent sessions, one line of where and when — and where the transcript tells, whether the agent is working, waiting on a call, or idle — one of what | `text`, `state`, `archived`, `agents` |
 | `read` | A session at the depth asked for: its outline — which says whether asq keeps a copy of the session, and whether it can; some turns step by step; one step whole, and one of its files sent as a picture | `ref`, `turns`, `seq`, `picture`, `full` |
 | `brief` | A handoff brief of a session, whole unless a part of it is named: what it added up to, then its latest turns — asked, changed and how each file stands now, failed and whether it passed later, concluded | `ref`, and one of `turn`, `from`, `since` |
@@ -176,6 +176,19 @@ A search of one session — `session`, a ref as the other tools print it, or
 turns, archived or not, and none of its subagents' transcripts, which are sessions of their
 own. Find wants all of them, so `per_session` is not applied to such a search unless it is
 given. A ref that names no session is an error that says `sessions` lists them.
+
+Any other search leaves out the conversation asking, when the request says which it is — the
+Codex thread it names, or the session Claude Code names to the `asq mcp` it started, as
+[`this`](#this-the-agents-own-session) takes them — for it holds the words just asked for, and
+would come back as an earlier conversation's. Where it holds turns that match, the answer says
+so:
+
+```
+Left out: codex/019a7c00-…, the session this search was run from — 1 turn of it matches; session codex/019a7c00-… searches it.
+```
+
+The session most recently written to in the directory is never left out for that: another
+agent may work there.
 
 An agent is told when to take that path before it calls anything. The server's `instructions`
 name the moments — the user pointing at earlier work or another agent's, an error or an approach

@@ -669,6 +669,22 @@ func TestTheRequestSaysWhoIsAsking(t *testing.T) {
 		{&Caller{Session: fixture.Alpha, Dirs: []string{"/work/alpha"}}, "read", map[string]any{"ref": "this"},
 			map[string]any{metaClientInfo: map[string]any{"name": "gemini-cli-mcp-client", "version": "1"}},
 			[]string{`The client is "gemini-cli-mcp-client", not Claude Code`}, nil, false},
+		// A search leaves out the conversation asking, which holds the words it was just
+		// told, when its client names it — and says so where that conversation matched
+		{nil, "search", map[string]any{"query": "pin provider"}, thread,
+			[]string{"No other turn holds", "Left out: " + codex + ", the session this search was run from — 1 turn of it matches; session " + codex + " searches it."},
+			[]string{"Pinned."}, false},
+		{nil, "search", map[string]any{"query": "pin provider", "session": "this"}, thread, []string{"pin the provider versions", "Pinned."}, []string{"Left out"}, false},
+		{nil, "search", map[string]any{"query": "pin provider", "session": codex}, thread, []string{"pin the provider versions"}, []string{"Left out"}, false},
+		{&Caller{Session: fixture.Alpha, Dirs: []string{"/work/beta"}}, "search", map[string]any{"query": "flaky"},
+			map[string]any{metaClientInfo: map[string]any{"name": "claude-code", "version": "2.2.0"}},
+			[]string{"Left out: claude/" + fixture.Alpha + ", the session this search was run from — 1 turn of it matches"}, []string{"fix the flaky test"}, false},
+		// … and not otherwise: inherited by another client, the variable is not its own, and
+		// the session most recently written to where it works may be another agent's
+		{&Caller{Session: fixture.Alpha, Dirs: []string{"/work/alpha"}}, "search", map[string]any{"query": "flaky"},
+			map[string]any{metaClientInfo: map[string]any{"name": "gemini-cli-mcp-client", "version": "1"}},
+			[]string{"1 turn in 1 session", "claude/aaaa1111"}, []string{"Left out"}, false},
+		{&Caller{Dirs: []string{"/work/alpha"}}, "search", map[string]any{"query": "flaky"}, nil, []string{"1 turn in 1 session", "claude/aaaa1111"}, []string{"Left out"}, false},
 	} {
 		s.Caller = tc.caller
 		text, isErr := callAs(tc.tool, tc.args, tc.meta)

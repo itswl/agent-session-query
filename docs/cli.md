@@ -159,6 +159,24 @@ none of its subagents' transcripts, which are sessions of their own. Find wants 
 `--per-session` is not applied to such a search unless it is given. The ref is as `asq ls`
 prints it; a `#N` on it names no turn here.
 
+A search an agent runs from its shell leaves out the session that ran it: what the agent was
+just told is in that session, and would come back as an earlier conversation's. The agent's CLI
+names the session in the environment of the commands it runs — `CLAUDE_CODE_SESSION_ID`,
+`CODEX_THREAD_ID` and `CODEX_SESSION_ID`, `OPENCODE_SESSION_ID`, `PI_SESSION_ID`,
+`ANTIGRAVITY_CONVERSATION_ID`, `HERMES_SESSION_ID` — and the session of that CLI with that id is
+left out; an agent started from another's shell inherits that one's variable, and the session
+it was started from is left out too. Where such a session holds turns that match, the answer
+says so, and `--json` has it as `leftOut`:
+
+```console
+$ asq search lighthouse
+No other turn holds “lighthouse”.
+Left out: claude/8a80b919-fbeb-4925-968b-46642528af23, the session this search was run from — 2 turns of it match; --session claude/8a80b919-fbeb-4925-968b-46642528af23 searches it.
+```
+
+A session is never left out for where it ran: with no variable set, or none that names a
+session asq reads, a search is of every session, as from a terminal.
+
 **`asq files <path>`** — the turns that named a file, newest first, each with the ask that led
 to it. `--changed` keeps only turns that changed it. Each says how the file stands now against
 what that turn left: *as this turn left it* (the text it wrote is there, and nothing has written

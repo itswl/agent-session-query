@@ -44,12 +44,14 @@ var Spec = sources.Spec{
 		}
 		return filepath.Join(env.Home, ".claude", "projects")
 	},
-	Open:       func(location string) sources.Source { return &Source{root: location} },
-	Movable:    true,
-	Resume:     "claude --resume",
-	ResumeHere: true,
-	Reads:      6,
-	Store:      "~/.claude/projects/<project>/<session>.jsonl",
+	Open:    func(location string) sources.Source { return &Source{root: location} },
+	Movable: true,
+	Resume:  "claude --resume",
+	// Set for its Bash tool's commands, and the servers it starts on stdio
+	SessionVars: []string{"CLAUDE_CODE_SESSION_ID"},
+	ResumeHere:  true,
+	Reads:       6,
+	Store:       "~/.claude/projects/<project>/<session>.jsonl",
 	// Claude Code sweeps every project after a session starts; from v2.1.248 it keeps the
 	// sessions started or last continued in Claude Desktop or Cowork, unless
 	// desktopSessionCleanupPeriodDays or a managed cleanupPeriodDays limits them: "Cleaned

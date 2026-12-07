@@ -84,6 +84,15 @@ type SearchResult struct {
 	// Outside is what the filters a person set left out of a search no turn they select
 	// matches whole — or in part only — and what it would take to see it.
 	Outside *Outside `json:"outside,omitempty"`
+	// LeftOut are the sessions the filter left out by name (Filter.Except) that hold turns
+	// the search matches whole, with how many: turns that would be among these but for that.
+	LeftOut []LeftOut `json:"leftOut,omitempty"`
+}
+
+// LeftOut is a session a search left out by name, and how many of its turns match it.
+type LeftOut struct {
+	Ref   string `json:"ref"`
+	Turns int    `json:"turns"`
 }
 
 // Outside is how many turns would match a search whole without the filters that kept them
@@ -147,6 +156,9 @@ func (ix *Index) Search(ctx context.Context, q Query, f Filter, o SearchOptions)
 	if err != nil {
 		return res, err
 	}
+	if res.LeftOut, err = ix.leftOut(ctx, match, f); err != nil {
+		return res, err
+	}
 	if total == 0 {
 		// Turns that hold every word, each with a word the query excludes: none matches, and
 		// none is called close for holding fewer
@@ -157,9 +169,11 @@ func (ix *Index) Search(ctx context.Context, q Query, f Filter, o SearchOptions)
 			}
 		}
 		if !excluded {
+			left := res.LeftOut
 			if res, err = ix.closest(ctx, q, f, o); err != nil {
 				return res, err
 			}
+			res.LeftOut = left
 		}
 		res.Outside, err = ix.outside(ctx, q, match, f, res.Missing)
 		return res, err
@@ -237,6 +251,35 @@ func (ix *Index) outside(ctx context.Context, q Query, match string, f Filter, m
 		}
 	}
 	return o, nil
+}
+
+// leftOut counts, for each session the filter leaves out by name (Filter.Except), its turns
+// an expression matches as the filter's other terms would select them: those that hold none
+// are not said.
+func (ix *Index) leftOut(ctx context.Context, match string, f Filter) ([]LeftOut, error) {
+	var out []LeftOut
+	for _, sid := range f.Except {
+		one := f
+		one.Except, one.SID = nil, sid
+		where, args := one.where()
+		// The session's rows of the words table are a range of rowids (see turnRowID): the
+		// table reads that range alone
+		var n int
+		err := ix.ro.QueryRowContext(ctx, `SELECT count(*)`+wordsFrom+` WHERE words MATCH ? AND words.rowid BETWEEN ? AND ? AND `+where,
+			append([]any{match, turnRowID(sid, 0), turnRowID(sid+1, 0) - 1}, args...)...).Scan(&n)
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			continue
+		}
+		s, err := ix.bySID(ctx, sid)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, LeftOut{Ref: s.Ref, Turns: n})
+	}
+	return out, nil
 }
 
 // turnColumns are the columns of the words table that hold a turn's own words.

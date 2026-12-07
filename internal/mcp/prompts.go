@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/itswl/agent-session-query/internal/app"
@@ -238,6 +239,34 @@ func (s *Server) own(ctx context.Context, who asker) (map[string]bool, error) {
 		}
 	}
 	return own, nil
+}
+
+// asking is the sessions the conversation asking is known by their ids to be, as own knows
+// them — the Codex thread its request names, the session Claude Code names to the server
+// it started — by their rows in the index. A session is never taken for it by where it
+// ran: another agent may work there.
+func (s *Server) asking(ctx context.Context, who asker) ([]int64, error) {
+	var out []int64
+	t, found, _, err := s.thread(ctx, who)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		out = append(out, t.SID())
+	}
+	if c := s.Caller; c != nil && c.Session != "" {
+		if _, claude := s.clientOf(who); claude {
+			self, err := s.App.Self(ctx, "claude", c.Session, nil)
+			switch {
+			case errors.Is(err, index.ErrNotFound):
+			case err != nil:
+				return nil, err
+			case self.ByID && !slices.Contains(out, self.SID()):
+				out = append(out, self.SID())
+			}
+		}
+	}
+	return out, nil
 }
 
 // isSource reports whether a name is a CLI's, or a store's, rather than a session's ref.

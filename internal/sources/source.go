@@ -101,6 +101,11 @@ type Spec struct {
 	// adapter set it. The words go after the CLI's name, and before the rest of Resume.
 	// nil when the one command finds every session.
 	ResumeStore func(path string) []string
+	// SessionVars are the variables the CLI names a session in, in the environment of the
+	// commands its agent runs: a command run from an agent's shell knows by them which
+	// session ran it, by the id its adapter gives the session. Empty when the CLI names
+	// none.
+	SessionVars []string
 	// Store is the layout in one line, for the documentation the program prints.
 	Store string
 	// Retention is what the CLI deletes of its own history without being asked, in one

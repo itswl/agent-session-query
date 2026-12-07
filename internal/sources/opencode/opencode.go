@@ -60,6 +60,8 @@ var Spec = sources.Spec{
 	Open:    func(location string) sources.Source { return &Source{at: location} },
 	Movable: true,
 	Resume:  "opencode --session",
+	// Set by its bash tool, to the session's ses_… id
+	SessionVars: []string{"OPENCODE_SESSION_ID"},
 	// 4: a response's parts kept beside it in session_part (2.4) are read
 	Reads: 4,
 	Store: "~/.local/share/opencode/opencode.db",

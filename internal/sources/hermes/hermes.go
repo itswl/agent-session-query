@@ -60,6 +60,8 @@ var Spec = sources.Spec{
 	// The store is a database and a directory beside it: no one path relocates it
 	Movable: false,
 	Resume:  "hermes --resume",
+	// Set for the commands its agent runs (agent_init.py)
+	SessionVars: []string{"HERMES_SESSION_ID"},
 	// Hermes reopens a session in the home it is started in: one of a profile's only when
 	// the profile is named
 	ResumeStore: func(path string) []string {

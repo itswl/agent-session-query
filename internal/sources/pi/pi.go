@@ -58,8 +58,10 @@ var Spec = sources.Spec{
 	Movable: true,
 	// --session takes an id; pi's own --resume is an interactive picker
 	Resume: "pi --session",
-	Reads:  3,
-	Store:  "~/.pi/agent/sessions/<project>/<time>_<id>.jsonl",
+	// Set by its bash tool (docs/environment-variables.md): the id in <time>_<id>.jsonl
+	SessionVars: []string{"PI_SESSION_ID"},
+	Reads:       3,
+	Store:       "~/.pi/agent/sessions/<project>/<time>_<id>.jsonl",
 }
 
 // Source is a Pi sessions directory.

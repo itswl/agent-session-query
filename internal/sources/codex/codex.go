@@ -59,6 +59,9 @@ var Spec = sources.Spec{
 	Open:    func(location string) sources.Source { return &Source{root: location} },
 	Movable: true,
 	Resume:  "codex resume",
+	// The thread a command runs in (create_env, shell_environment.rs), and the thread its
+	// thread was spawned from, the root (inject_session_env, exec_env.rs)
+	SessionVars: []string{"CODEX_THREAD_ID", "CODEX_SESSION_ID"},
 	// A reverted thread's later rollout is named <thread>_<rollout>; Codex reopens the
 	// thread, at its latest rollout, by the thread's id
 	ResumeID: func(id string) string {

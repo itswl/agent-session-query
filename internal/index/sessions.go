@@ -136,6 +136,10 @@ type Filter struct {
 	Branch string // part of the branch the session opened on
 	Text   string // part of the title, the id, the directory or the path
 	SID    int64  // one session alone, by its row in this index (Session.SID)
+	// Except leaves sessions out, by their rows in this index: the conversation a search is
+	// run from, which holds the words just asked for. A search counts what it left out
+	// (SearchResult.LeftOut).
+	Except []int64
 	Since  time.Time
 	Until  time.Time
 	// Archived includes the sessions their CLI has put away; Agents the subagents'
@@ -231,6 +235,12 @@ func (f Filter) where() (string, []any) {
 	if f.SID != 0 {
 		conds = append(conds, "s.sid = ?")
 		args = append(args, f.SID)
+	}
+	if len(f.Except) > 0 {
+		conds = append(conds, "s.sid NOT IN ("+placeholders(len(f.Except))+")")
+		for _, sid := range f.Except {
+			args = append(args, sid)
+		}
 	}
 	if !f.Since.IsZero() {
 		conds = append(conds, "s.updated_at >= ?")

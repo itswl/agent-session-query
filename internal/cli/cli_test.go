@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/itswl/agent-session-query/internal/app"
+	"github.com/itswl/agent-session-query/internal/catalog"
 	"github.com/itswl/agent-session-query/internal/fixture"
 	"github.com/itswl/agent-session-query/internal/index"
 	"github.com/itswl/agent-session-query/internal/model"
@@ -46,6 +47,11 @@ func setup(t *testing.T) (fixture.History, string) {
 	t.Setenv("ASQ_STATE", t.TempDir()) // nothing a test does is kept beside the real thing
 	t.Setenv("ASQ_PORT", "0")          // doctor asks no server: one may be running here
 	t.Setenv("ASQ_TOKEN", "")
+	for _, spec := range catalog.All { // a test run from an agent's shell is not that agent's
+		for _, name := range spec.SessionVars {
+			t.Setenv(name, "")
+		}
+	}
 	h := fixture.Write(t)
 	return h, h.Config(t).IndexPath
 }
@@ -941,5 +947,66 @@ func TestFileLine(t *testing.T) {
 		if file != c.file || line != c.line || ok != c.ok {
 			t.Errorf("fileLine(%q) = %q %d %v", c.arg, file, line, ok)
 		}
+	}
+}
+
+// A search run from an agent's shell leaves out the session that ran it, when the agent's
+// CLI names it in the command's environment: what the agent was just told is in it. The
+// answer says so where that session matched, and --session searches it. A variable that
+// names no session of its own CLI changes nothing.
+func TestASearchLeavesOutTheSessionItRunsFrom(t *testing.T) {
+	h, ix := setup(t)
+	alpha := "claude/" + fixture.Alpha
+	left := "Left out: " + alpha + ", the session this search was run from — 1 turn of it matches; --session " + alpha + " searches it."
+	for _, tc := range []struct {
+		vars map[string]string
+		args []string
+		want []string
+		not  []string
+	}{
+		{map[string]string{"CLAUDE_CODE_SESSION_ID": fixture.Alpha}, []string{"search", "flaky"},
+			[]string{"No other turn holds “flaky”.", left}, []string{"1 turn in 1 session"}},
+		{map[string]string{"CLAUDE_CODE_SESSION_ID": fixture.Alpha}, []string{"search", "--session", alpha, "flaky"},
+			[]string{"1 turn in 1 session", "claude/aaaa1111"}, []string{"Left out"}},
+		// A session that holds none of it is not said to be left out
+		{map[string]string{"CLAUDE_CODE_SESSION_ID": fixture.Alpha}, []string{"search", "rotate"},
+			[]string{"1 turn in 1 session", "claude/bbbb2222"}, []string{"Left out"}},
+		// Codex run from Claude Code's shell: both sessions are named, each of its own CLI
+		{map[string]string{"CLAUDE_CODE_SESSION_ID": fixture.Alpha, "CODEX_THREAD_ID": "019a7c00-0000-7000-8000-00000000dead"}, []string{"search", "flaky"},
+			[]string{left}, nil},
+		{map[string]string{"CLAUDE_CODE_SESSION_ID": "ffff0000-0000-4000-8000-00000000ffff"}, []string{"search", "flaky"},
+			[]string{"1 turn in 1 session", "claude/aaaa1111"}, []string{"Left out"}},
+		{map[string]string{"OPENCODE_SESSION_ID": fixture.Alpha}, []string{"search", "flaky"},
+			[]string{"1 turn in 1 session", "claude/aaaa1111"}, []string{"Left out"}},
+	} {
+		for _, spec := range catalog.All {
+			for _, name := range spec.SessionVars {
+				t.Setenv(name, tc.vars[name])
+			}
+		}
+		out, errs, code := asq(t, h, ix, tc.args...)
+		if code != 0 {
+			t.Fatalf("%v %v: exit %d: %s", tc.vars, tc.args, code, errs)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(out, want) {
+				t.Errorf("%v %v: no %q in\n%s", tc.vars, tc.args, want, out)
+			}
+		}
+		for _, not := range tc.not {
+			if strings.Contains(out, not) {
+				t.Errorf("%v %v: %q in\n%s", tc.vars, tc.args, not, out)
+			}
+		}
+	}
+	// What a script reads says it too
+	t.Setenv("CLAUDE_CODE_SESSION_ID", fixture.Alpha)
+	out, _, _ := asq(t, h, ix, "search", "--json", "flaky")
+	var res index.SearchResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Total != 0 || len(res.LeftOut) != 1 || res.LeftOut[0] != (index.LeftOut{Ref: alpha, Turns: 1}) {
+		t.Errorf("--json: total %d, left out %+v", res.Total, res.LeftOut)
 	}
 }

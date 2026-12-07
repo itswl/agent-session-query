@@ -233,6 +233,9 @@ tools are held.
 prefixes (`rebind` finds `rebinding`) and in their other English forms (`retries` finds
 `retried`), and a commit's whole id finds the turn whose `git commit` printed the start of it.
 The marks on Latin letters do not matter: `cafe` finds `Café`, and `résumé` finds `resume`.
+A search an agent runs leaves out the session it runs in — from its shell, by the variable its
+CLI names that session in; over MCP, when its client says which it is — and says so when that
+session matched: it holds the words just typed.
 Chinese, Japanese, Korean and Thai are matched by substring: `asq search 数据库` works. In the
 scripts whose vowel signs are combining marks — Devanagari, Bengali, Tamil and the rest of that
 family — a word is a word, as in Latin text: `asq search किताब` finds किताब, and कम does not

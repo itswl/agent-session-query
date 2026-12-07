@@ -58,6 +58,8 @@ var Spec = sources.Spec{
 	Open:    func(location string) sources.Source { return open(location) },
 	Movable: true,
 	Resume:  "agy --conversation",
+	// Set by agy for the commands it runs; the IDE's are not known to carry it
+	SessionVars: []string{"ANTIGRAVITY_CONVERSATION_ID"},
 	// 3: a tool whose name ends in an agent — a browser_subagent — is the agents' work
 	// 4: a model the person brought is named from the CLI's settings
 	Reads: 4,

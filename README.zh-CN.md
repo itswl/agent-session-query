@@ -70,13 +70,16 @@ trace、网页都只写一遍，写在这份记录之上——所以对每个 CL
 `INSTALL_DIR=/usr/local/bin sh install.sh`，这一种才会用到 sudo：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/itswl/agent-session-query/main/install.sh | sh
+curl -fsSL https://github.com/itswl/agent-session-query/releases/latest/download/install.sh | sh
 ```
 
-**Windows**（PowerShell）：
+装的是最新的发布版。要装别的版本，在 `sh` 前面指定：
+`curl -fsSL https://github.com/itswl/agent-session-query/releases/latest/download/install.sh | VERSION=v1.6.14 sh`。
+
+**Windows**（PowerShell）——先执行 `$env:VERSION = 'v1.6.14'` 同样可以指定版本：
 
 ```powershell
-irm https://raw.githubusercontent.com/itswl/agent-session-query/main/install.ps1 | iex
+irm https://github.com/itswl/agent-session-query/releases/latest/download/install.ps1 | iex
 ```
 
 **Homebrew**（macOS 与 Linux）和 **Scoop**（Windows），以本仓库作为 tap 和 bucket——之后

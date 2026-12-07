@@ -3,7 +3,7 @@
 # upgrades the asq on the PATH where it is — but for one Scoop installed, which scoop update
 # does.
 #
-#   irm https://raw.githubusercontent.com/itswl/agent-session-query/main/install.ps1 | iex
+#   irm https://github.com/itswl/agent-session-query/releases/latest/download/install.ps1 | iex
 #
 #   $env:VERSION = 'v1.2.0'      a particular release instead of the latest
 #   $env:INSTALL_DIR = 'D:\bin'  somewhere else than %LOCALAPPDATA%\Programs\asq, or than where

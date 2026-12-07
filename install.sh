@@ -5,7 +5,7 @@
 # is a place to name, not the default. Run again, it upgrades the asq on the PATH where
 # it is — but for one Homebrew installed, which brew upgrade does.
 #
-#   curl -fsSL https://raw.githubusercontent.com/itswl/agent-session-query/main/install.sh | sh
+#   curl -fsSL https://github.com/itswl/agent-session-query/releases/latest/download/install.sh | sh
 #
 #   VERSION=v1.2.0 sh install.sh                        a particular release instead of the latest
 #   INSTALL_DIR=~/bin sh install.sh                     somewhere else than ~/.local/bin, or than

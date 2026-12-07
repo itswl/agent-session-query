@@ -77,13 +77,16 @@ the script prints the line to add; to install machine-wide instead,
 `INSTALL_DIR=/usr/local/bin sh install.sh` — that one asks for sudo:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/itswl/agent-session-query/main/install.sh | sh
+curl -fsSL https://github.com/itswl/agent-session-query/releases/latest/download/install.sh | sh
 ```
 
-**Windows** (PowerShell):
+That is the latest release. To install another, name it before `sh`:
+`curl -fsSL https://github.com/itswl/agent-session-query/releases/latest/download/install.sh | VERSION=v1.6.14 sh`.
+
+**Windows** (PowerShell) — `$env:VERSION = 'v1.6.14'` first names a release in the same way:
 
 ```powershell
-irm https://raw.githubusercontent.com/itswl/agent-session-query/main/install.ps1 | iex
+irm https://github.com/itswl/agent-session-query/releases/latest/download/install.ps1 | iex
 ```
 
 **Homebrew** (macOS and Linux) and **Scoop** (Windows), with this repository as the tap and the

@@ -287,13 +287,22 @@ jobs:
           fi
           {
             echo
-            echo "Install this release — the script fetches the archive for the machine and checks it against \`SHA256SUMS\`:"
+            # The installers' address is the latest release's, whichever that is: VERSION
+            # names this one
+            latest="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/latest/download"
+            echo "Install the latest release — the script fetches the archive for the machine and checks it against \`SHA256SUMS\`:"
             echo
             echo '```sh'
-            echo "curl -fsSL ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/install.sh | VERSION=${GITHUB_REF_NAME} sh"
+            echo "curl -fsSL $latest/install.sh | sh"
             echo '```'
             echo
-            echo "On Windows, run \`install.ps1\` from below with \`\$env:VERSION = '${GITHUB_REF_NAME}'\`. With Go: \`go install ${GITHUB_SERVER_URL#https://}/${GITHUB_REPOSITORY}/cmd/asq@${GITHUB_REF_NAME}\`."
+            echo "This release, ${GITHUB_REF_NAME}, whichever is the latest:"
+            echo
+            echo '```sh'
+            echo "curl -fsSL $latest/install.sh | VERSION=${GITHUB_REF_NAME} sh"
+            echo '```'
+            echo
+            echo "On Windows: \`irm $latest/install.ps1 | iex\`, with \`\$env:VERSION = '${GITHUB_REF_NAME}'\` first for this release. With Go: \`go install ${GITHUB_SERVER_URL#https://}/${GITHUB_REPOSITORY}/cmd/asq@${GITHUB_REF_NAME}\`."
             echo
             echo "Each archive and installer has a build attestation, which says the workflow run and commit that built it: \`gh attestation verify asq-linux-amd64.tar.gz --repo ${GITHUB_REPOSITORY}\`."
             # Only when the image job pushed one: the notes do not advertise what is not there

@@ -10,7 +10,8 @@
 # emulation. The base image and the module proxy can be swapped:
 #   docker build --build-arg GO_IMAGE=<mirror>/golang:1.26-alpine \
 #                --build-arg GOPROXY=https://goproxy.cn,direct -t asq .
-ARG GO_IMAGE=golang:1.26-alpine@sha256:7092ef53ed1c692a612acc4547cd4f7779deff8936f5e12bd0da12e61fc06b95 # 1.26-alpine index, pinned by digest
+# 1.26-alpine index, pinned by digest
+ARG GO_IMAGE=golang:1.26-alpine@sha256:7092ef53ed1c692a612acc4547cd4f7779deff8936f5e12bd0da12e61fc06b95
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS build
 
 # buildx fills these in per target platform. Under a plain docker build they are empty,

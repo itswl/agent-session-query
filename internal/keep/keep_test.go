@@ -2,10 +2,12 @@ package keep
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,7 +39,7 @@ func TestCopy(t *testing.T) {
 	put(t, session, "one\n", old)
 	outside := filepath.Join(filepath.Dir(from), "secret")
 	put(t, outside, "not the store's", old)
-	files := []string{session, filepath.Join(from, "p", "missing.json"), outside, from}
+	files := []string{session, outside, from}
 
 	whole, n, err := Copy(files, from, to, now, false)
 	if !whole || n != 4 || err != nil {
@@ -132,6 +134,96 @@ func TestTheKeptStoreListsWhatTheCLIDeleted(t *testing.T) {
 	}
 	if !IsKept(s) || IsKept(files{live}) {
 		t.Error("IsKept")
+	}
+}
+
+// A file the store does not hold and no copy is kept of makes the copy not whole; a copy
+// already kept stands in for a file since deleted, and the copy stays whole.
+func TestCopyMissingFileIsNotWhole(t *testing.T) {
+	from, to := filepath.Join(t.TempDir(), "store"), filepath.Join(t.TempDir(), "kept")
+	now := time.Now()
+	old := now.Add(-time.Hour)
+	missing := filepath.Join(from, "p", "gone.jsonl")
+
+	if whole, _, _ := Copy([]string{missing}, from, to, now, false); whole {
+		t.Error("missing file with no copy kept: whole")
+	}
+	put(t, filepath.Join(to, "p", "gone.jsonl"), "kept\n", old)
+	if whole, n, _ := Copy([]string{missing}, from, to, now, false); !whole || n != 0 {
+		t.Errorf("missing file with a copy kept: whole %v, wrote %d", whole, n)
+	}
+	if b, _ := os.ReadFile(filepath.Join(to, "p", "gone.jsonl")); string(b) != "kept\n" {
+		t.Errorf("copy kept = %q", b)
+	}
+}
+
+// A symbolic link in the folder copies go to must not carry a copy outside it.
+func TestCopyRefusesSymlinkEscape(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks")
+	}
+	from, to := filepath.Join(t.TempDir(), "store"), filepath.Join(t.TempDir(), "kept")
+	outside := t.TempDir()
+	now := time.Now()
+	session := filepath.Join(from, "p", "s.jsonl")
+	put(t, session, "one\n", now.Add(-time.Hour))
+	if err := os.MkdirAll(to, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(to, "p")); err != nil {
+		t.Skip(err)
+	}
+	whole, _, _ := Copy([]string{session}, from, to, now, false)
+	if whole {
+		t.Error("copy through a link out of the folder: whole")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "s.jsonl")); !os.IsNotExist(err) {
+		t.Errorf("written outside the folder: %v", err)
+	}
+}
+
+// A ref whose key escapes the kept folder is not held by the live store, whatever a
+// path joined from it reaches there.
+func TestHeldRefusesEscapingKey(t *testing.T) {
+	base := t.TempDir()
+	live, kept := filepath.Join(base, "live"), filepath.Join(base, "kept")
+	at := time.Now()
+	put(t, filepath.Join(base, "outside.jsonl"), "x", at)
+	s := Store(files{kept}, files{live}).(*store)
+	ref := sources.Ref{Key: filepath.Join(kept, "..", "outside.jsonl")}
+	if s.held(ref) {
+		t.Error("escaping key held")
+	}
+}
+
+// Concurrent Updates to the settings — as two asq processes would make — lose none of
+// each other's changes.
+func TestUpdateSettingsConcurrent(t *testing.T) {
+	state := t.TempDir()
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if _, err := Update(state, func(s Settings) (Settings, error) {
+				return s.Star("claude", fmt.Sprint(i), true), nil
+			}); err != nil {
+				t.Error(err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	got, err := Load(state)
+	if err != nil || len(got.IDs("claude")) != 20 {
+		t.Errorf("settings after concurrent updates = %+v, %v", got, err)
+	}
+	// A Dir saved relative is loaded absolute
+	if err := Save(state, Settings{Dir: "relative/kept"}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = Load(state)
+	if !filepath.IsAbs(got.Dir) {
+		t.Errorf("loaded Dir = %q, want absolute", got.Dir)
 	}
 }
 

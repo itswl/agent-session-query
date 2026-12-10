@@ -28,3 +28,30 @@ func TestADryRunAtATerminalSaysWhatItWouldSend(t *testing.T) {
 		t.Errorf("a dry run into a pipe: exit %d\n%.300s%s", code, out, errs)
 	}
 }
+
+func TestCollectorValidationDoesNotEchoSecrets(t *testing.T) {
+	// A malformed --header is not quoted back: its tail may be the secret meant as value.
+	_, _, err := collector("", []string{"AuthorizationBasic-abc123"})
+	if err == nil || strings.Contains(err.Error(), "abc123") {
+		t.Fatalf("malformed header error: %v", err)
+	}
+	// LANGFUSE_HOST needs a scheme, and https off loopback, when keys are set.
+	t.Setenv("LANGFUSE_PUBLIC_KEY", "pk")
+	t.Setenv("LANGFUSE_SECRET_KEY", "sk")
+	t.Setenv("LANGFUSE_HOST", "cloud.langfuse.com")
+	if _, _, err := collector("", nil); err == nil || !strings.Contains(err.Error(), "scheme") {
+		t.Fatalf("schemeless LANGFUSE_HOST: %v", err)
+	}
+	t.Setenv("LANGFUSE_HOST", "http://langfuse.example.com")
+	if _, _, err := collector("", nil); err == nil || !strings.Contains(err.Error(), "unencrypted") {
+		t.Fatalf("plain-HTTP LANGFUSE_HOST: %v", err)
+	}
+	t.Setenv("LANGFUSE_HOST", "http://127.0.0.1:3000")
+	if ep, _, err := collector("", nil); err != nil || ep != "http://127.0.0.1:3000/api/public/otel" {
+		t.Fatalf("loopback LANGFUSE_HOST: %q, %v", ep, err)
+	}
+	// Userinfo is stripped from a bad endpoint echoed in an error.
+	if _, _, err := collector("ftp://user:hunter2@collector.example", nil); err == nil || strings.Contains(err.Error(), "hunter2") {
+		t.Fatalf("endpoint error echoes userinfo: %v", err)
+	}
+}

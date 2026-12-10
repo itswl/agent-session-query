@@ -16,6 +16,20 @@ import (
 // This returns the matches it found together with an error naming every directory it
 // could not read, so the caller can say the list is short. A directory that is not there
 // is not an error — it matches nothing.
+//
+// A segment holding no '*', '?', '[' or '\\' is literal, as is a starless segment whose
+// literal path is there: a store's own path, which a caller joined rather than
+// patterned, may hold a '[' — a directory named "a[1]" is that directory, not a pattern
+// matching "a1" — while a '?' pattern over names that are not there still patterns,
+// exactly as filepath.Glob does.
+//
+// A symlinked directory met in a patterned segment is followed, as filepath.Glob
+// follows none but this walker must: a store's own projects may be links out of it
+// (pi's linked project directories are the measured case). Containment — a link that
+// must resolve inside the store it sits in — is the caller's to judge where it knows
+// what a directory there means (see Within, and the adapters that use it); Glob has no
+// root of its own to judge against beyond the pattern's literal start, which a linked
+// project legitimately leaves.
 func Glob(pattern string) ([]string, error) {
 	pattern = filepath.Clean(pattern)
 	segs := strings.Split(filepath.ToSlash(pattern), "/")
@@ -30,7 +44,7 @@ func Glob(pattern string) ([]string, error) {
 	var walk func(dir string, segs []string)
 	walk = func(dir string, segs []string) {
 		seg, last := segs[0], len(segs) == 1
-		if !strings.ContainsAny(seg, `*?[\`) {
+		if !strings.ContainsAny(seg, `*?[\`) || (!strings.Contains(seg, "*") && Exists(filepath.Join(dir, seg))) {
 			next := filepath.Join(dir, seg)
 			if !last {
 				walk(next, segs[1:])

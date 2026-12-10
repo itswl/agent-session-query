@@ -533,3 +533,62 @@ func TestDestinations(t *testing.T) {
 		t.Error("an unknown level is an error: sending more than was meant is the mistake to prevent")
 	}
 }
+
+// A credential under a JSON key is redacted before it can be an observation, at any
+// nesting; prose that is not JSON is left to body()'s shape redaction.
+func TestToolInputCredentialsAreRedacted(t *testing.T) {
+	in := `{"command":"deploy","password":"hunter2","nested":{"api_key":"k","Token":"t"},"list":[{"Authorization":"Bearer x"}]}`
+	out := redactToolInput(in)
+	for _, secret := range []string{"hunter2", `"Bearer x"`} {
+		if strings.Contains(out, secret) {
+			t.Errorf("redactToolInput sent %q: %s", secret, out)
+		}
+	}
+	if !strings.Contains(out, "[redacted]") || !strings.Contains(out, "deploy") {
+		t.Errorf("redactToolInput = %s", out)
+	}
+	if got := redactToolInput("not json"); got != "not json" {
+		t.Errorf("non-JSON input altered: %q", got)
+	}
+}
+
+// A redirect to another host must not take the collector's headers with it, and a
+// collector's error body is cleaned before it is shown.
+func TestRedirectsAndErrorBodiesAreContained(t *testing.T) {
+	var stolen string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stolen = r.Header.Get("Authorization")
+		w.Write([]byte("{}"))
+	}))
+	defer other.Close()
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/v1/traces", http.StatusFound)
+	}))
+	defer redir.Close()
+	spans := []Span{{TraceID: "t", SpanID: "s"}}
+	err := send(context.Background(), &http.Client{Timeout: 5 * time.Second}, redir.URL,
+		map[string]string{"Authorization": "Basic secret"}, spans)
+	if err == nil || !strings.Contains(err.Error(), "another host") {
+		t.Fatalf("cross-host redirect: %v", err)
+	}
+	if stolen != "" {
+		t.Errorf("the Authorization header reached the redirect target: %q", stolen)
+	}
+
+	fakeKey := "sk-" + "1234567890AbcdefGhij" // in pieces: no key-shaped string in a file
+	chatty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte("\x1b[31mboom " + fakeKey + "\x1b[0m\nsecond line"))
+	}))
+	defer chatty.Close()
+	err = send(context.Background(), &http.Client{Timeout: 5 * time.Second}, chatty.URL, nil, spans)
+	if err == nil {
+		t.Fatal("a 400 is an error")
+	}
+	if strings.Contains(err.Error(), "sk-"+"1234") || strings.Contains(err.Error(), "\x1b") || strings.Contains(err.Error(), "\nsecond") {
+		t.Errorf("the collector's body was echoed raw: %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), "[redacted]") {
+		t.Errorf("the secret-shaped run is not marked redacted: %q", err.Error())
+	}
+}

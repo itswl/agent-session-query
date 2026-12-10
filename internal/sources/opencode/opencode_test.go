@@ -188,8 +188,12 @@ func TestAPictureAttachedToAPrompt(t *testing.T) {
 func TestV2(t *testing.T) {
 	src, _ := build(t, append([]string{schemaV2}, rowsV2...)...)
 	all := sourcetest.All(t, src)
-	// The row that will not parse is not counted: it is not of a kind, it is broken
-	sourcetest.NothingUnread(t, all...)
+	// The row that will not parse (m12, a user row) is passed over and counted under its
+	// kind: broken, but the session is short by it, and that is said
+	if got := sourcetest.ByID(t, all, "ses_2").Unread; !reflect.DeepEqual(got, map[string]int{"row:user": 1}) {
+		t.Errorf("ses_2 unread = %v, want the one unparsable user row counted", got)
+	}
+	sourcetest.NothingUnread(t, sourcetest.ByID(t, all, "ses_child"))
 	s := sourcetest.ByID(t, all, "ses_2")
 	if s.Session.Title != "Ship the fix" || s.Session.Cwd != "/w/two" || s.Session.Version != "2.3.1" {
 		t.Errorf("session = %+v", s.Session)
@@ -275,7 +279,11 @@ func TestMixedLayouts(t *testing.T) {
 	if len(all) != 4 {
 		t.Fatalf("sessions = %d, want ses_2, ses_child, ses_live once, ses_archived", len(all))
 	}
-	sourcetest.NothingUnread(t, all...)
+	// ses_2 carries the one unparsable user row of rowsV2, counted; the rest read clean
+	if got := sourcetest.ByID(t, all, "ses_2").Unread; !reflect.DeepEqual(got, map[string]int{"row:user": 1}) {
+		t.Errorf("ses_2 unread = %v, want the one unparsable user row counted", got)
+	}
+	sourcetest.NothingUnread(t, sourcetest.ByID(t, all, "ses_child"), sourcetest.ByID(t, all, "ses_live"), sourcetest.ByID(t, all, "ses_archived"))
 	if live := sourcetest.ByID(t, all, "ses_live"); live.Session.Cwd != "/w/migrated" || live.Turn(t, 1).Ask != "asked after the migration" {
 		t.Errorf("a migrated session reads through the layout it lives in: %+v", live.Session)
 	}
@@ -861,6 +869,7 @@ func TestWhatIsNotUnderstoodIsCounted(t *testing.T) {
 		)
 		after := sourcetest.ByID(t, sourcetest.All(t, src), "ses_2")
 		want := map[string]int{"row:hologram": 1, "part:hologram": 1, "part:(untyped)": 1, "output:hologram": 1,
+			"row:user":  1, // rowsV2's own unparsable row, counted like the rest
 			"part:file": 1, "part:patch": 1, "part:step-finish": 1}
 		if !reflect.DeepEqual(after.Unread, want) {
 			t.Errorf("unread = %v, want %v", after.Unread, want)
@@ -1017,5 +1026,47 @@ func TestWhereTheLatestTurnStands(t *testing.T) {
 		if got := s.Session.Live; got == nil || *got != c.want {
 			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
 		}
+	}
+}
+
+// A row whose data is NULL is passed over and counted, and the rows around it read as
+// they did: a NULL is not a row that fails the session.
+func TestNullDataRow(t *testing.T) {
+	schema := strings.Replace(schemaV2, "data TEXT NOT NULL", "data TEXT", 1)
+	src, _ := build(t, schema,
+		`INSERT INTO session_v2 VALUES ('s1', NULL, 'slug', '/w', 'Nulls', '2.3.1', 'build', NULL, 1790000000000, 1790000000500, NULL)`,
+		`INSERT INTO session_message VALUES ('m1', 's1', 'user', 1, 1790000001000, 1790000001000, '{"text":"hello"}')`,
+		`INSERT INTO session_message VALUES ('m2', 's1', 'user', 2, 1790000002000, 1790000002000, NULL)`,
+		`INSERT INTO session_message VALUES ('m3', 's1', 'assistant', 3, 1790000003000, 1790000003000, '{"finish":"stop","content":[{"type":"text","text":"hi"}],"time":{"created":1790000003000}}')`,
+	)
+	s := sourcetest.ByID(t, sourcetest.All(t, src), "s1")
+	if got := s.Turn(t, 1).Ask; got != "hello" {
+		t.Errorf("ask = %q, want the row before the NULL", got)
+	}
+	if !reflect.DeepEqual(s.Unread, map[string]int{"row:user": 1}) {
+		t.Errorf("unread = %v, want the NULL row counted once", s.Unread)
+	}
+}
+
+// An exit figure past what an exit code can be is no exit code, and a millisecond count
+// past the last instant a time holds is no time.
+func TestExitAndMillisBounds(t *testing.T) {
+	part := map[string]any{"type": "tool", "tool": "bash", "callID": "c1",
+		"state": map[string]any{"status": "completed", "input": map[string]any{"command": "x"}, "output": "o",
+			"metadata": map[string]any{"exit": 1e300}}}
+	blocks := blocksOf(part, func(string) {})
+	if len(blocks) != 2 || blocks[1].Exit != nil {
+		t.Fatalf("blocks = %+v, want no exit code from 1e300", blocks)
+	}
+	part["state"].(map[string]any)["metadata"].(map[string]any)["exit"] = float64(4000000000)
+	blocks = blocksOf(part, func(string) {})
+	if blocks[1].Exit == nil || *blocks[1].Exit != 4000000000 {
+		t.Errorf("exit = %v, want the unsigned code kept", blocks[1].Exit)
+	}
+	if got := millis(float64(253402300800000)); !got.IsZero() {
+		t.Errorf("millis past year 9999 = %v, want none", got)
+	}
+	if got := millis(float64(-5)); !got.IsZero() {
+		t.Errorf("millis(-5) = %v, want none", got)
 	}
 }

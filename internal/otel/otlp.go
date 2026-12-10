@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/itswl/agent-session-query/internal/app"
+	"github.com/itswl/agent-session-query/internal/txt"
 )
 
 // Attr is one span attribute. A value is a string, an int64, a float64, a bool or a
@@ -75,9 +76,42 @@ func tracesURL(endpoint string) string {
 	return target
 }
 
+// scrubEndpoint takes userinfo (and the endpoint as spelled) out of text that is
+// about to be shown: an error echoing the collector address must not carry its
+// password.
+func scrubEndpoint(s, endpoint string) string {
+	for _, spelled := range []string{endpoint, tracesURL(endpoint)} {
+		if spelled != "" {
+			s = strings.ReplaceAll(s, spelled, destOf(endpoint))
+		}
+	}
+	return s
+}
+
+// noCrossHostRedirect refuses a redirect to another host: the request carries the
+// operator's collector headers (Authorization among them), which a cross-host hop
+// would take to a host they were never meant for. Same-host hops keep working. The
+// transport's proxy handling is left as the environment set it (an operator-set
+// proxy is their own routing choice); what is refused is the credential following
+// a redirect.
+func noCrossHostRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after 10 redirects")
+	}
+	if len(via) > 0 && req.URL.Host != via[0].URL.Host {
+		return fmt.Errorf("refusing a redirect from %s to %s: collector headers are not sent to another host", via[0].URL.Host, req.URL.Host)
+	}
+	return nil
+}
+
 // send posts spans. It tries a second time after a server error or a failure to
 // connect; a payload the collector refused is not offered again.
 func send(ctx context.Context, client *http.Client, endpoint string, headers map[string]string, spans []Span) error {
+	if client.CheckRedirect == nil {
+		c := *client
+		c.CheckRedirect = noCrossHostRedirect
+		client = &c
+	}
 	body, err := encode(spans)
 	if err != nil {
 		return err
@@ -102,7 +136,7 @@ func send(ctx context.Context, client *http.Client, endpoint string, headers map
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			last = err
+			last = fmt.Errorf("%s", txt.OneLine(scrubEndpoint(err.Error(), endpoint), 300))
 			continue
 		}
 		said, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<10))
@@ -110,7 +144,7 @@ func send(ctx context.Context, client *http.Client, endpoint string, headers map
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			return nil
 		}
-		last = fmt.Errorf("the collector answered %s: %s", resp.Status, strings.TrimSpace(string(said)))
+		last = fmt.Errorf("the collector answered %s: %s", resp.Status, txt.OneLine(string(said), 300))
 		if resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusRequestTimeout {
 			return last
 		}

@@ -28,6 +28,17 @@ LANG_SWITCH = {
 MD_EXTENSIONS = ["tables", "fenced_code"]
 IMG_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico"}
 
+# Raw HTML in a source page passes through the Markdown conversion untouched, so a
+# page is refused rather than published if its converted body carries active content:
+# a script/foreign-content element, an event-handler attribute, or a javascript: URL.
+# Code samples are escaped by the conversion and do not trip this.
+UNSAFE_HTML = re.compile(
+    r"<\s*(script|iframe|object|embed|form|svg|math|base|link|meta|style)\b"
+    r"|<[a-zA-Z][^>]*\son[a-zA-Z]+\s*="
+    r"|(?:href|src|xlink:href)\s*=\s*[\"']\s*javascript:",
+    re.I,
+)
+
 CSS = """
 :root{--fg:#1f2328;--bg:#ffffff;--muted:#59636e;--border:#d1d9e0;--code:#f6f8fa;--link:#0969da;color-scheme:light dark}
 @media(prefers-color-scheme:dark){:root{--fg:#f0f6fc;--bg:#0d1117;--muted:#9198a1;--border:#3d444d;--code:#161b22;--link:#4493f8}}
@@ -104,6 +115,8 @@ def convert(rel: Path, text: str, html_set: set[Path]) -> tuple[str, list[Path]]
     else — external URLs, anchors, dangling targets — passes through.
     """
     body = markdown.markdown(text, extensions=MD_EXTENSIONS)
+    if m := UNSAFE_HTML.search(body):
+        raise SystemExit(f"build_docs: {rel}: refused raw HTML in the converted page: {m.group(0)!r}")
     raw: list[Path] = []
 
     def link(m: re.Match) -> str:

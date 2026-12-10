@@ -3,7 +3,7 @@
 # the same bytes as the released archives and this file never runs a compiler.
 #
 # To build from source instead (a change of your own, a mirror), use Dockerfile.
-FROM alpine:3 AS certs
+FROM alpine:3@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS certs # alpine:3 index, pinned by digest
 RUN apk add --no-cache ca-certificates
 
 FROM scratch

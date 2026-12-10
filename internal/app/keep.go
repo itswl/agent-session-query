@@ -126,12 +126,13 @@ func (a *App) KeepAll(ctx context.Context, on bool) (Copied, error) {
 	if err != nil {
 		return Copied{}, err
 	}
-	st, err := keep.Load(state)
+	// Load, change and save under the settings lock (see keep.Update): another asq
+	// changing them in between must not lose this change, nor lose its own to this one
+	st, err := keep.Update(state, func(st keep.Settings) (keep.Settings, error) {
+		st.All = on
+		return st, nil
+	})
 	if err != nil {
-		return Copied{}, err
-	}
-	st.All = on
-	if err := keep.Save(state, st); err != nil {
 		return Copied{}, err
 	}
 	if !on {
@@ -148,35 +149,34 @@ func (a *App) KeepIn(dir string) error {
 	if err != nil {
 		return err
 	}
-	st, err := keep.Load(state)
-	if err != nil {
-		return err
-	}
 	if dir != "" {
 		if dir, err = filepath.Abs(dir); err != nil {
 			return err
 		}
 	}
-	was, next := st.Folder(state), keep.Settings{Dir: dir}.Folder(state)
-	for _, spec := range catalog.All {
-		if _, ok := spec.Open("").(sources.Keeper); !ok {
-			continue
+	_, err = keep.Update(state, func(st keep.Settings) (keep.Settings, error) {
+		was, next := st.Folder(state), keep.Settings{Dir: dir}.Folder(state)
+		for _, spec := range catalog.All {
+			if !spec.Keeps {
+				continue
+			}
+			to := filepath.Join(next, spec.Name)
+			if why := a.inStore(to); why != "" {
+				return st, fmt.Errorf("%s, where the copies of %s would go, %s: asq writes nothing in a store; name another folder", to, spec.Title, why)
+			}
 		}
-		to := filepath.Join(next, spec.Name)
-		if why := a.inStore(to); why != "" {
-			return fmt.Errorf("%s, where the copies of %s would go, %s: asq writes nothing in a store; name another folder", to, spec.Title, why)
+		if filepath.Clean(was) != filepath.Clean(next) {
+			if files, _ := keep.Size(was); files > 0 {
+				return st, fmt.Errorf("the copies kept so far are in %s: move what is in it to %s first, and then name it again", was, next)
+			}
 		}
-	}
-	if filepath.Clean(was) != filepath.Clean(next) {
-		if files, _ := keep.Size(was); files > 0 {
-			return fmt.Errorf("the copies kept so far are in %s: move what is in it to %s first, and then name it again", was, next)
+		st.Dir = dir
+		if next == filepath.Join(state, "kept") {
+			st.Dir = ""
 		}
-	}
-	st.Dir = dir
-	if next == filepath.Join(state, "kept") {
-		st.Dir = ""
-	}
-	return keep.Save(state, st)
+		return st, nil
+	})
+	return err
 }
 
 // inStore says how a CLI's folder of copies would be in a store asq reads — it is the
@@ -266,12 +266,10 @@ func (a *App) KeepSession(ctx context.Context, s *index.Session, on bool) (Keepi
 	if err != nil {
 		return Keeping{}, err
 	}
-	st, err := keep.Load(state)
+	st, err := keep.Update(state, func(st keep.Settings) (keep.Settings, error) {
+		return st.Star(s.Agent, s.ID, on), nil
+	})
 	if err != nil {
-		return Keeping{}, err
-	}
-	st = st.Star(s.Agent, s.ID, on)
-	if err := keep.Save(state, st); err != nil {
 		return Keeping{}, err
 	}
 	spec, _ := catalog.Spec(s.Source)
@@ -361,7 +359,7 @@ func Unkeepable(s *index.Session) string {
 		}
 		return "it was read from " + s.Source + ", a store added by name: asq keeps copies of what a CLI's own store holds"
 	}
-	if _, ok := spec.Open("").(sources.Keeper); !ok {
+	if !spec.Keeps {
 		return spec.Title + " keeps its sessions until they are deleted, and asq keeps copies only of the CLIs that delete their own"
 	}
 	return ""
@@ -404,7 +402,7 @@ func (a *App) KeepStatus(ctx context.Context) (KeepStatus, error) {
 	ks := KeepStatus{All: st.All, Sessions: append([]string{}, st.Sessions...), Folder: st.Folder(state), Stores: []KeptStore{}, Of: []string{}}
 	for _, spec := range catalog.All {
 		if spec.Retention != "" {
-			if _, ok := spec.Open("").(sources.Keeper); ok {
+			if spec.Keeps {
 				ks.Of = append(ks.Of, spec.Title)
 			}
 		}

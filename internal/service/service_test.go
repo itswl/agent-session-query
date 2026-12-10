@@ -938,3 +938,59 @@ func TestLastResult(t *testing.T) {
 		}
 	}
 }
+
+func TestSystemdRefusesANewlineWord(t *testing.T) {
+	f := newFake(t, "linux")
+	s := f.setup()
+	s.Args = []string{"serve", "x\nExecStartPre=/bin/evil"}
+	if _, err := f.m.Install(s, false); err == nil || !strings.Contains(err.Error(), "newline") {
+		t.Fatalf("install with a newline argument: %v", err)
+	}
+	if def, there := (&systemd{m: f.m}).current(); there || bytes.Contains(def, []byte("ExecStartPre")) {
+		t.Errorf("a unit was written anyway:\n%s", def)
+	}
+	if _, err := f.m.Plan(s); err == nil {
+		t.Error("plan with a newline argument: no error")
+	}
+	// Even rendered directly, the word cannot become a second setting.
+	unit := string((&systemd{m: f.m}).render(s))
+	if strings.Contains(unit, "\nExecStartPre") {
+		t.Errorf("rendered unit carries an injected setting:\n%s", unit)
+	}
+}
+
+func TestThePlanMasksUnknownVariables(t *testing.T) {
+	f := newFake(t, "linux")
+	s := f.setup()
+	s.Env = []Var{{"ASQ_TOKEN", "tok-value"}, {"MY_API_KEY", "key-value"}, {"SOME_FLAG", "flag-value"},
+		{"ASQ_HOST", "127.0.0.1"}, {"ASQ_PORT", "7920"}, {"TZ", "UTC"}, {"XDG_CACHE_HOME", "/tmp/c"}, {"CODEX_HOME", "/srv/codex"}}
+	p, err := f.m.Plan(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"tok-value", "key-value", "flag-value"} {
+		if strings.Contains(p.Content, secret) {
+			t.Errorf("plan shows %q:\n%s", secret, p.Content)
+		}
+	}
+	for _, shown := range []string{"127.0.0.1", "7920", "/srv/codex"} {
+		if !strings.Contains(p.Content, shown) {
+			t.Errorf("plan hides the harmless %q:\n%s", shown, p.Content)
+		}
+	}
+}
+
+func TestPsWordQuotesForPowerShell(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain":          "plain",
+		`C:\a b\asq.exe`: `'C:\a b\asq.exe'`,
+		`$HOME\evil`:     `'$HOME\evil'`,
+		"it's":           `'it''s'`,
+		"a`b":            "'a`b'",
+		`x"; evil; "`:    `'x"; evil; "'`,
+	} {
+		if got := psWord(in); got != want {
+			t.Errorf("psWord(%q) = %s, want %s", in, got, want)
+		}
+	}
+}

@@ -353,8 +353,8 @@ func TestWhyOverTheAPI(t *testing.T) {
 
 	// The server's own: git is not on this machine
 	t.Setenv("PATH", t.TempDir())
-	if rec := (call{path: ask(c.File, 1)}).do(s); rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "asq could not answer: git is not on the PATH") {
-		t.Errorf("without git = %d %s, want 500 saying so — asq's, not the index's", rec.Code, strings.TrimSpace(rec.Body.String()))
+	if rec := (call{path: ask(c.File, 1)}).do(s); rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "asq could not answer: something went wrong") || strings.Contains(rec.Body.String(), "git is not on the PATH") {
+		t.Errorf("without git = %d %s, want a generic 500 — the detail is the server log's, not the caller's", rec.Code, strings.TrimSpace(rec.Body.String()))
 	}
 }
 
@@ -738,9 +738,10 @@ func TestToken(t *testing.T) {
 	fromTokenAlone.Write([]byte("asq session cookie v1"))
 	for name, value := range map[string]string{
 		"a later expiry, same signature":        "99999999999." + c.Value[len(exp)+1:],
-		"signed with the token and no secret":   sign(fromTokenAlone.Sum(nil), time.Now().Add(time.Hour)),
-		"signed by a server with other secrets": sign(signKey(make([]byte, secretSize), token), time.Now().Add(time.Hour)),
-		"expired":                               sign(s.key, time.Now().Add(-time.Minute)),
+		"signed with the token and no secret":   sign(fromTokenAlone.Sum(nil), time.Now().Add(time.Hour), 0),
+		"signed by a server with other secrets": sign(signKey(make([]byte, secretSize), token), time.Now().Add(time.Hour), 0),
+		"issued under another epoch":            sign(s.key, time.Now().Add(time.Hour), 9),
+		"expired":                               sign(s.key, time.Now().Add(-time.Minute), 0),
 		"garbage":                               "garbage",
 	} {
 		if rec := (call{path: "/api/sessions", header: map[string]string{"Cookie": cookieName + "=" + value}}).do(s); rec.Code != http.StatusUnauthorized {
@@ -981,9 +982,9 @@ func TestGuessesAreChargedToWhoMadeThem(t *testing.T) {
 		if c := code(s, local, right, nil); c != http.StatusOK {
 			t.Errorf("this machine's programs = %d", c)
 		}
-		// Another proxy, on the private network, has its own
+		// Another peer has its own allowance, header or not
 		if c := code(s, "10.1.2.3:40000", right, map[string]string{"CF-Connecting-IP": "203.0.113.202"}); c != http.StatusOK {
-			t.Errorf("through another proxy = %d", c)
+			t.Errorf("from another peer = %d", c)
 		}
 	})
 
@@ -1011,10 +1012,10 @@ func TestGuessesAreChargedToWhoMadeThem(t *testing.T) {
 			t.Errorf("the caller named, calling directly = %d", c)
 		}
 		if c := code(s, "192.168.1.30:40000", right, map[string]string{"X-Real-IP": "192.168.1.20"}); c != http.StatusTooManyRequests {
-			t.Errorf("the caller named, named again through the same proxy = %d", c)
+			t.Errorf("the same peer, naming again = %d", c)
 		}
 		if c := code(s, "192.168.1.31:40000", right, map[string]string{"X-Real-IP": "192.168.1.20"}); c != http.StatusOK {
-			t.Errorf("the caller named, named through another proxy = %d", c)
+			t.Errorf("another peer, naming it = %d", c)
 		}
 	})
 
@@ -1026,7 +1027,9 @@ func TestGuessesAreChargedToWhoMadeThem(t *testing.T) {
 				t.Fatalf("device %d = %d", i, c)
 			}
 		}
-		// A device on the network, straight at the port, names every address in turn
+		// A device on the network, straight at the port, names every address in turn.
+		// A private peer is not a trusted proxy (see caller): the header it writes is
+		// a caller describing itself, so all of it is charged to the device itself.
 		compared := 0
 		for i := 1; i <= 254; i++ {
 			for range attemptsMax {
@@ -1039,8 +1042,8 @@ func TestGuessesAreChargedToWhoMadeThem(t *testing.T) {
 				}
 			}
 		}
-		if compared != proxyMax {
-			t.Errorf("%d of its guesses were compared; its proxy's allowance is %d", compared, proxyMax)
+		if compared != attemptsMax {
+			t.Errorf("%d of its guesses were compared; its own allowance is %d (a private peer's header is not believed)", compared, attemptsMax)
 		}
 		for i := 101; i <= 120; i++ {
 			if c := code(s, local, right, map[string]string{"X-Real-IP": fmt.Sprintf("192.168.1.%d", i)}); c != http.StatusOK {
@@ -1104,7 +1107,7 @@ func TestGuessesAreChargedToWhoMadeThem(t *testing.T) {
 			t.Errorf("a new claimed address bought a new allowance (%d)", c)
 		}
 		if c := code(s, "10.1.2.3:40000", right, map[string]string{"X-Real-IP": "203.0.113.77"}); c != http.StatusOK {
-			t.Errorf("through a proxy on the private network = %d", c)
+			t.Errorf("from a private peer naming a caller = %d", c)
 		}
 	})
 

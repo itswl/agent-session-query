@@ -489,6 +489,25 @@ func (w *Writer) pushCall(cur *turn, m Message, b Block, call int) {
 	for i, f := range tool.Files {
 		tool.Files[i] = within(m.Dir, f)
 	}
+	// A call id made twice in one turn: the first call is still open when the second
+	// arrives under its id. Close the first before the id is overwritten — done, ended
+	// in an error it never answered for — rather than orphan it unsettled, its pending
+	// write uncounted and its result free to land on the second call.
+	if b.CallID != "" {
+		if prev, open := cur.open[b.CallID]; open {
+			delete(cur.open, b.CallID)
+			if old := cur.t.Items[prev].Tool; old != nil && !old.Done {
+				old.Done = true
+				if old.Status == "" {
+					old.Status = model.StatusError
+				}
+				if !cur.t.Items[prev].Inherited {
+					cur.t.Failures++
+				}
+				delete(cur.pending, prev) // a write closed this way is not a change
+			}
+		}
+	}
 	idx := w.push(cur, model.Item{Kind: model.ToolUse, At: m.At, ID: m.ID, Call: call, Tool: tool, Inherited: m.Inherited})
 	if b.CallID != "" {
 		cur.open[b.CallID] = idx

@@ -65,14 +65,19 @@ func (ix *Index) widen(ctx context.Context, f Filter, timed bool) Filter {
 // change another process made is noticed within the minute, and till then only costs
 // work.
 func (ix *Index) mostly(ctx context.Context, stores []string) bool {
+	// The counts are scanned without sourcesMu held — a slow read must not hold up a
+	// recount after a sync — and only the snapshot and its storing take the lock. The
+	// map is never mutated once stored (recount drops it whole), so it may be read
+	// here unlocked.
 	ix.sourcesMu.Lock()
-	defer ix.sourcesMu.Unlock()
-	if ix.sources == nil || time.Since(ix.sourcesAt) > time.Minute {
+	have, fresh := ix.sources, ix.sources != nil && time.Since(ix.sourcesAt) <= time.Minute
+	ix.sourcesMu.Unlock()
+	if !fresh {
 		rows, err := ix.ro.QueryContext(ctx, `SELECT source, count(*) FROM sessions GROUP BY source`)
 		if err != nil {
 			return false
 		}
-		have := map[string]int{}
+		have = map[string]int{}
 		for rows.Next() {
 			var s string
 			var n int
@@ -84,10 +89,12 @@ func (ix *Index) mostly(ctx context.Context, stores []string) bool {
 		if rows.Err() != nil {
 			return false
 		}
+		ix.sourcesMu.Lock()
 		ix.sources, ix.sourcesAt = have, time.Now()
+		ix.sourcesMu.Unlock()
 	}
 	named, all := 0, 0
-	for s, n := range ix.sources {
+	for s, n := range have {
 		all += n
 		if slices.Contains(stores, s) {
 			named += n
@@ -275,8 +282,11 @@ func Open(path string) (*Index, error) {
 		return nil, fmt.Errorf("index: %w", err)
 	}
 	ix.rw, ix.ro = rw, ro
+	tighten(path) // the log and shared memory prepare made beside the file (see create)
 	ix.enc, _ = zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault), zstd.WithEncoderConcurrency(1))
-	ix.dec, _ = zstd.NewReader(nil, zstd.WithDecoderConcurrency(0))
+	// A damaged or hostile blob must not decompress without bound: 64MiB is far past
+	// any turn or body this index writes, and a blob past it decodes as an error.
+	ix.dec, _ = zstd.NewReader(nil, zstd.WithDecoderConcurrency(0), zstd.WithDecoderMaxMemory(64<<20))
 	return ix, nil
 }
 

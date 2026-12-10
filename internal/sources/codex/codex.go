@@ -444,7 +444,7 @@ func (s *Source) Read(ctx context.Context, ref sources.Ref, w *transcript.Writer
 		unpaid = id
 		if cost != nil {
 			unpaid = ""
-			if !copied[turn] {
+			if !copied[turn] && !copied[allCopied] {
 				w.Add(transcript.Message{Role: transcript.Assistant, At: at, Response: id,
 					Model: turnModel, Usage: cost.canonical()})
 			}
@@ -491,7 +491,7 @@ func (s *Source) Read(ctx context.Context, ref sources.Ref, w *transcript.Writer
 		}
 		p := &r.Payload
 		at := kit.Time(r.Timestamp)
-		inherited := copied[turn]
+		inherited := copied[turn] || copied[allCopied]
 		// With no session_meta there is nothing authoritative to read, and the fields are
 		// picked up from whichever rows carry them: on a real rollout turn_context has
 		// only the cwd and token_usage_record only the session_id. Never a bare id: a
@@ -952,11 +952,19 @@ func sessionIDOf(own, session, salvaged string, hasMeta, child bool, stem string
 	return kit.First(session, stem)
 }
 
+// allCopied is the key parentTurns returns when the parent's turns could not be read:
+// every turn is then taken for copied, because a fork's copied turns read as its own
+// would spend the parent's tokens a second time, while its own read as copied only
+// underscore — the conservative side of not knowing.
+const allCopied = "*"
+
 // parentTurns is the turn ids of the rollout a fork was copied from: nil when it is not
-// on disk, in which case nothing is taken for copied.
+// on disk, in which case nothing is taken for copied — the copy may be the only record
+// left. When the parent is there but its rollout cannot be read whole, {allCopied}:
+// the ids gathered so far cannot be trusted to name all that was copied.
 func (s *Source) parentTurns(id string) map[string]bool {
 	path := ""
-	files, _ := s.files() // a parent that cannot be found is a fork with nothing marked copied
+	files, listErr := s.files()
 	for _, file := range files {
 		if strings.HasSuffix(stem(file), "-"+id) {
 			path = file
@@ -964,6 +972,9 @@ func (s *Source) parentTurns(id string) map[string]bool {
 		}
 	}
 	if path == "" {
+		if listErr != nil {
+			return map[string]bool{allCopied: true} // the store could not be looked through whole
+		}
 		return nil
 	}
 	stamp, _ := kit.Stamp(path)
@@ -975,7 +986,7 @@ func (s *Source) parentTurns(id string) map[string]bool {
 	s.mu.Unlock()
 
 	ids := map[string]bool{}
-	_ = kit.Lines(path, func(line []byte) bool {
+	if err := kit.Lines(path, func(line []byte) bool {
 		if !bytes.Contains(line, []byte(`"turn_context"`)) {
 			return true
 		}
@@ -984,7 +995,9 @@ func (s *Source) parentTurns(id string) map[string]bool {
 			ids[r.Payload.TurnID] = true
 		}
 		return true
-	})
+	}); err != nil {
+		return map[string]bool{allCopied: true}
+	}
 	s.mu.Lock()
 	if s.turns == nil {
 		s.turns = map[string]turnIDs{}
@@ -1231,12 +1244,13 @@ func legacyOutput(text string) (string, transcript.Outcome, bool) {
 
 // millis is a duration in seconds as whole milliseconds, or 0 when it is not a duration a
 // command could have run for: below zero, not a number, or longer than thirty years — past
-// which the conversion, and the time the step ended, would overflow.
+// which the conversion, and the time the step ended, would overflow — and past
+// model.MaxDurMs besides, by model.DurMs's rule, like every other duration.
 func millis(secs float64) int64 {
 	if !(secs >= 0 && secs <= 1e9) {
 		return 0
 	}
-	return int64(secs*1000 + 0.5)
+	return model.DurMs(int64(secs*1000 + 0.5))
 }
 
 // stripHeader removes an output header when the text has one. Only a run of known header

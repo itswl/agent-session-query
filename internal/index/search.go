@@ -146,15 +146,28 @@ func (ix *Index) Search(ctx context.Context, q Query, f Filter, o SearchOptions)
 	if match == "" {
 		return res, nil
 	}
-	if o.Limit <= 0 {
-		o.Limit = 20
-	}
-	if o.PerSession == 0 {
-		o.PerSession = 3
-	}
-	total, sessions, cands, err := ix.candidates(ctx, wordsQuery{match: inTurns(match, f)}, f, o)
-	if err != nil {
-		return res, err
+	o = normalizeSearch(o)
+	// A page PerSession leaves short is topped up with a wider window (see candidates):
+	// the first window may hold nothing but surplus turns of one session.
+	want := 0
+	var total, sessions int
+	var cands []cand
+	var err error
+	for {
+		total, sessions, cands, err = ix.candidates(ctx, wordsQuery{match: inTurns(match, f)}, f, o, want)
+		if err != nil {
+			ix.Damage(err)
+			return res, err
+		}
+		if total == 0 || len(cands) >= total {
+			break
+		}
+		if hits := ix.hits(ctx, cands, q, o, nil, f.SID == 0); len(hits) >= o.Limit {
+			break
+		}
+		if want = nextWant(want, len(cands), total, o); want == 0 {
+			break
+		}
 	}
 	if res.LeftOut, err = ix.leftOut(ctx, match, f); err != nil {
 		return res, err
@@ -181,6 +194,51 @@ func (ix *Index) Search(ctx context.Context, q Query, f Filter, o SearchOptions)
 	res.Total, res.Sessions = total, sessions
 	res.Hits = ix.hits(ctx, cands, q, o, nil, f.SID == 0)
 	return res, nil
+}
+
+// maxSearchWant bounds how many ranked turns one search window fetches from the index:
+// enough to fill any page, and no unbounded count a hostile Limit or Offset could ask.
+const maxSearchWant = 100_000
+
+// normalizeSearch puts the options a caller typed in the shape the search assumes: a
+// page of none is the default page, a page before the first is the first, and a negative
+// offset is none at all.
+func normalizeSearch(o SearchOptions) SearchOptions {
+	if o.Limit <= 0 {
+		o.Limit = 20
+	}
+	if o.Offset < 0 {
+		o.Offset = 0
+	}
+	if o.PerSession == 0 {
+		o.PerSession = 3
+	}
+	return o
+}
+
+// searchWant is how many ranked turns a window fetches to fill the page o asks for:
+// (Offset+Limit)*4+200, computed saturated at maxSearchWant so no sum overflows.
+func searchWant(o SearchOptions) int {
+	off := int64(min(max(o.Offset, 0), maxSearchWant))
+	lim := int64(min(max(o.Limit, 0), maxSearchWant))
+	return int(min((off+lim)*4+200, maxSearchWant))
+}
+
+// nextWant is the window after want — this one, grown — that a short page fetches next,
+// or 0 when no wider window can add turns: every matching turn was fetched, or the cap
+// was reached.
+func nextWant(want, fetched, total int, o SearchOptions) int {
+	if want <= 0 {
+		want = searchWant(o)
+	}
+	if fetched >= total || want >= total {
+		return 0
+	}
+	next := min(want*4, total, maxSearchWant)
+	if next <= want {
+		return 0
+	}
+	return next
 }
 
 // outside counts the turns an expression matches that the filter leaves out: with the
@@ -330,8 +388,10 @@ func (w wordsQuery) where() (string, []any) {
 }
 
 // candidates counts the turns a query matches, and ranks enough of them that the page
-// asked for is filled after one session's surplus is set aside.
-func (ix *Index) candidates(ctx context.Context, w wordsQuery, f Filter, o SearchOptions) (total, sessions int, cands []cand, err error) {
+// asked for is filled after one session's surplus is set aside. want is how many ranked
+// turns to fetch; 0 is the window the page asks for (see searchWant), and a caller whose
+// page came up short fetches a wider one (see nextWant).
+func (ix *Index) candidates(ctx context.Context, w wordsQuery, f Filter, o SearchOptions, want int) (total, sessions int, cands []cand, err error) {
 	cond, args := w.where()
 	where, more := f.where()
 	from := wordsFrom + ` WHERE ` + cond + ` AND ` + where
@@ -345,7 +405,11 @@ func (ix *Index) candidates(ctx context.Context, w wordsQuery, f Filter, o Searc
 	}
 
 	// Rank in SQL, then let recency break near-ties here
-	want := (o.Offset+o.Limit)*4 + 200
+	if want <= 0 {
+		want = searchWant(o)
+	} else {
+		want = min(want, maxSearchWant)
+	}
 	order := `rank`
 	if o.Recent {
 		order = `t.started_at DESC, t.last_at DESC`
@@ -386,6 +450,7 @@ func (ix *Index) candidates(ctx context.Context, w wordsQuery, f Filter, o Searc
 // for a partial match, is what each turn lacks, by its rowid in the words table. titled
 // says the words were looked for in the session's title too, in the turn that holds it.
 func (ix *Index) hits(ctx context.Context, cands []cand, q Query, o SearchOptions, lacks map[int64][]string, titled bool) []Hit {
+	o = normalizeSearch(o)
 	out := []Hit{}
 	perSession := map[int64]int{}
 	sessions := map[int64]Session{}
@@ -488,29 +553,39 @@ func (ix *Index) closest(ctx context.Context, q Query, f Filter, o SearchOptions
 	if err != nil || k == 0 {
 		return res, err
 	}
-	total, sessions, cands, err := ix.candidates(ctx, atLeast(exprs, k, not), f, o)
-	if err != nil || total == 0 {
-		return res, err
-	}
-	held, err := ix.held(ctx, exprs, cands)
-	if err != nil {
-		return res, err
-	}
-	lacks := map[int64][]string{}
-	for _, c := range cands {
-		id := turnRowID(c.sid, c.idx)
-		var l []string
-		for i, t := range present {
-			if !held[id][i] {
-				l = append(l, t.String())
-			}
+	// As in Search, a page PerSession leaves short is topped up with a wider window;
+	// each window's lacks are counted afresh for the turns it fetched.
+	want := 0
+	for {
+		total, sessions, cands, err := ix.candidates(ctx, atLeast(exprs, k, not), f, o, want)
+		if err != nil || total == 0 {
+			return res, err
 		}
-		lacks[id] = append(l, res.Missing...)
+		held, err := ix.held(ctx, exprs, cands)
+		if err != nil {
+			return res, err
+		}
+		lacks := map[int64][]string{}
+		for _, c := range cands {
+			id := turnRowID(c.sid, c.idx)
+			var l []string
+			for i, t := range present {
+				if !held[id][i] {
+					l = append(l, t.String())
+				}
+			}
+			lacks[id] = append(l, res.Missing...)
+		}
+		res.Total, res.Sessions = total, sessions
+		res.Partial = &Partial{Words: len(words), Held: k}
+		res.Hits = ix.hits(ctx, cands, q, o, lacks, f.SID == 0)
+		if len(res.Hits) >= o.Limit || len(cands) >= total {
+			return res, nil
+		}
+		if want = nextWant(want, len(cands), total, o); want == 0 {
+			return res, nil
+		}
 	}
-	res.Total, res.Sessions = total, sessions
-	res.Partial = &Partial{Words: len(words), Held: k}
-	res.Hits = ix.hits(ctx, cands, q, o, lacks, f.SID == 0)
-	return res, nil
 }
 
 // most is how many of the terms' expressions the turns that hold the most of them hold,
@@ -583,10 +658,24 @@ func heldCount(exprs []string) (string, []any) {
 	return "(" + strings.Join(parts, " + ") + ")", args
 }
 
-// choices is n choose k.
+// choices is n choose k, saturated at maxChoices+1: past that the caller only asks
+// whether it is more, and an uncapped product overflows long before a query with
+// dozens of words is counted. The step c*(n-k+i)/i is checked before it multiplies,
+// by dividing the cap by the factor, so c never grows past the cap at all.
 func choices(n, k int) int {
+	if k < 0 || k > n {
+		return 0
+	}
+	if k > n-k {
+		k = n - k
+	}
 	c := 1
 	for i := 1; i <= k; i++ {
+		// c*(n-k+i)/i > maxChoices  iff  c > maxChoices*i/(n-k+i): compare before
+		// multiplying, so a huge n cannot overflow the product on its way up
+		if c > maxChoices*i/(n-k+i) {
+			return maxChoices + 1
+		}
 		c = c * (n - k + i) / i
 	}
 	return c

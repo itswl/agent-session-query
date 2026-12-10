@@ -35,8 +35,8 @@ func (s *store) Scan(ctx context.Context) ([]sources.Ref, error) {
 // copy's ref names, at the same path beneath it.
 func (s *store) held(ref sources.Ref) bool {
 	rel, err := filepath.Rel(s.Source.Location(), ref.Key)
-	if err != nil || filepath.IsAbs(rel) {
-		return false
+	if err != nil || filepath.IsAbs(rel) || !filepath.IsLocal(rel) {
+		return false // a key outside the kept folder names nothing beneath the live store
 	}
 	_, err = os.Lstat(filepath.Join(s.live.Location(), rel))
 	return err == nil

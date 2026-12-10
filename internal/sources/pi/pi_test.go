@@ -668,3 +668,14 @@ func TestBrokenLinesAreSkipped(t *testing.T) {
 		t.Errorf("turn = %+v", s.Turn(t, 2))
 	}
 }
+
+// A usage counter that is not a whole int64 costs that counter alone, not the row:
+// pi writes them whole, but a fractional figure reads by model.TokensOf, as kit.Count
+// reads any JSON number.
+func TestFractionalUsageCounters(t *testing.T) {
+	u := &usage{Input: 12.7, Output: -3, CacheRead: 1e30}
+	got := u.canonical()
+	if got.Input != 12 || got.Output != 0 || got.CacheRead != 0 {
+		t.Errorf("canonical = %+v, want input 12 and the rest none", got)
+	}
+}

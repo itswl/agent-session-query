@@ -726,10 +726,19 @@ func (ix *Index) write(ctx context.Context, tx *sql.Tx, rd *reading) (sid int64,
 		// Where the latest turn stands is shown with the session, and can change while no
 		// turn does: a turn marked over adds nothing to it. A change to it is a change of
 		// the session, while it is recent enough to be shown (see liveFor)
-		var wasLive string
-		if err := tx.QueryRowContext(ctx, `SELECT live FROM sessions WHERE source = ? AND key = ?`, rd.source, rd.ref.Key).
-			Scan(&wasLive); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		var wasLive, wasStamp, wasMark string
+		if err := tx.QueryRowContext(ctx, `SELECT live, stamp, mark FROM sessions WHERE source = ? AND key = ?`, rd.source, rd.ref.Key).
+			Scan(&wasLive, &wasStamp, &wasMark); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
+		}
+		// A read that did not finish (rd.err) holds a torn transcript: it must not advance
+		// the stamp to this read's fingerprint, or the next sync would take what is here
+		// for the whole of it and never read the rest. The stamp is left as it was — ""
+		// for a session new to the index, which the next sync reads again — and the mark
+		// a whole read left is kept, not replaced by a torn read's empty one
+		stamp, mark := rd.ref.Stamp, rd.mark
+		if rd.err != "" {
+			stamp, mark = wasStamp, wasMark
 		}
 		if wasLive != liveJSON && time.Since(s.UpdatedAt) < WaitingFor {
 			changed = true
@@ -756,12 +765,12 @@ ON CONFLICT (source, key) DO UPDATE SET
   last_id=excluded.last_id, error=excluded.error, read_ms=excluded.read_ms, read_at=excluded.read_at,
   mark=excluded.mark
 RETURNING sid`,
-			rd.source, rd.agent, rd.ref.Key, rd.ref.Stamp, rd.reads, s.ID, s.Path, s.Title, s.Cwd, s.Branch, s.Model, s.Version, s.Platform,
+			rd.source, rd.agent, rd.ref.Key, stamp, rd.reads, s.ID, s.Path, s.Title, s.Cwd, s.Branch, s.Model, s.Version, s.Platform,
 			ms(s.StartedAt), ms(s.UpdatedAt), b2i(s.Archived), b2i(s.Running), liveState, liveJSON,
 			p.Session, p.Agent, p.Call, p.Run, p.Type, b2i(p.Fork),
 			st.Turns, st.Items, st.Tools, st.Failures, st.Calls,
 			st.Usage.Input, st.Usage.Output, st.Usage.CacheRead, st.Usage.CacheWrite, st.Usage.Reasoning, st.CostUSD,
-			rd.lastAsk, rd.answer, rd.firstID, rd.lastID, rd.err, rd.readMs, time.Now().UnixMilli(), rd.mark,
+			rd.lastAsk, rd.answer, rd.firstID, rd.lastID, rd.err, rd.readMs, time.Now().UnixMilli(), mark,
 		).Scan(&sid)
 		if err != nil {
 			return err
@@ -864,12 +873,16 @@ WHERE sid = ? AND copy_of = 0`, s.ID, rd.agent, p.Session, sid); err != nil {
 			}
 			put(t, known)
 		}
-		for idx := range have { // turns the transcript no longer has
-			changed = true
-			if err := deleteTurn(ctx, tx, sid, idx); err != nil {
-				return err
+		// Turns the transcript no longer has go — unless this read did not finish, when
+		// the turns it never reached are not gone, only unread, and stay as held
+		if rd.err == "" {
+			for idx := range have {
+				changed = true
+				if err := deleteTurn(ctx, tx, sid, idx); err != nil {
+					return err
+				}
+				words = append(words, wordsOp{id: turnRowID(sid, idx), again: true})
 			}
-			words = append(words, wordsOp{id: turnRowID(sid, idx), again: true})
 		}
 		// The failures before the turns written, whose command may have passed in them
 		if err := judged(ctx, tx, sid, rd); err != nil {

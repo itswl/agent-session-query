@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -362,7 +363,11 @@ func (s *Source) Read(ctx context.Context, ref sources.Ref, w *transcript.Writer
 		var st step
 		err := json.Unmarshal(line, &st)
 		var mistyped *json.UnmarshalTypeError
-		if index, ok := kit.Num(st.Index); ok && (err == nil || errors.As(err, &mistyped)) {
+		// A step's index is a whole count: a fractional one (1.9) truncated onto its
+		// neighbour would silently replace that step — the last line for an index is
+		// the truth, so a step that is not whole is skipped, not merged. So is one past
+		// what an int64 conversion holds (see kit.Int).
+		if index, ok := kit.Num(st.Index); ok && index == math.Trunc(index) && index >= math.MinInt64 && index < math.MaxInt64 && (err == nil || errors.As(err, &mistyped)) {
 			byIndex[int64(index)] = &st
 		}
 		return true

@@ -195,17 +195,33 @@ func (u Usage) Covers(o Usage) bool {
 		u.CacheWrite >= o.CacheWrite && u.Reasoning >= o.Reasoning
 }
 
-// Minus is u without o, counter by counter.
+// Minus is u without o, counter by counter, saturating: a counter o holds more of than
+// u keeps at zero rather than going negative, and no subtraction wraps.
 func (u Usage) Minus(o Usage) Usage {
-	return Usage{Input: u.Input - o.Input, Output: u.Output - o.Output, CacheRead: u.CacheRead - o.CacheRead,
-		CacheWrite: u.CacheWrite - o.CacheWrite, Reasoning: u.Reasoning - o.Reasoning}
+	return Usage{Input: sub(u.Input, o.Input), Output: sub(u.Output, o.Output), CacheRead: sub(u.CacheRead, o.CacheRead),
+		CacheWrite: sub(u.CacheWrite, o.CacheWrite), Reasoning: sub(u.Reasoning, o.Reasoning)}
 }
 
-// Total is every token that went in or came out.
-func (u Usage) Total() int64 { return u.Input + u.Output + u.CacheRead + u.CacheWrite }
+// sub is a - b, kept within [0, MaxInt64]: a total a part exceeds is short by that part,
+// not in debt, and a negative part adds nothing past the most a count holds.
+func sub(a, b int64) int64 {
+	if b < 0 && a > math.MaxInt64+b {
+		return math.MaxInt64
+	}
+	if a < b {
+		return 0
+	}
+	return a - b
+}
 
-// Prompt is every token the model was shown.
-func (u Usage) Prompt() int64 { return u.Input + u.CacheRead + u.CacheWrite }
+// Total is every token that went in or came out, saturating at the most a count holds
+// rather than wrapping past it.
+func (u Usage) Total() int64 {
+	return sum(sum(sum(u.Input, u.Output), u.CacheRead), u.CacheWrite)
+}
+
+// Prompt is every token the model was shown, saturating likewise.
+func (u Usage) Prompt() int64 { return sum(sum(u.Input, u.CacheRead), u.CacheWrite) }
 
 // IsZero reports whether no counter is set.
 func (u Usage) IsZero() bool { return u == Usage{} }

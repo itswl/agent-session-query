@@ -106,6 +106,12 @@ type Spec struct {
 	// session ran it, by the id its adapter gives the session. Empty when the CLI names
 	// none.
 	SessionVars []string
+	// Keeps says the adapter is a Keeper (see below): whether a CLI's sessions can be
+	// kept, said without building its adapter for a store that is not there — building
+	// one can probe the filesystem at a path nobody gave it (Hermes with "" looks for
+	// profiles under the working directory). Set exactly where Open's adapter
+	// implements Keeper.
+	Keeps bool
 	// Store is the layout in one line, for the documentation the program prints.
 	Store string
 	// Retention is what the CLI deletes of its own history without being asked, in one

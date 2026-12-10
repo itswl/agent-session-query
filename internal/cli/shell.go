@@ -22,6 +22,14 @@ func runShell(line string) error {
 	if runtime.GOOS == "windows" {
 		cmd = exec.Command("cmd", "/C", line)
 	}
+	return runCmd(cmd)
+}
+
+// runCmd runs cmd with the terminal handed over and Ctrl+C/TERM handling as runShell.
+// On Windows resume --run passes argv here directly (no cmd /C line for a hostile cwd
+// or id to break out of); only .bat/.cmd shims, which CreateProcess cannot run, fall
+// back to runShell's line.
+func runCmd(cmd *exec.Cmd) error {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	caught := make(chan os.Signal, 1)
 	signal.Notify(caught, os.Interrupt, syscall.SIGTERM)

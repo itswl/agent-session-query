@@ -42,6 +42,9 @@ func (u *systemd) render(s Setup) []byte {
 // unitWord is one word of a unit's setting. % starts a specifier, $ a variable in
 // ExecStart; a space, a quote or a backslash needs the word quoted.
 func unitWord(s string, dollars bool) string {
+	// A literal newline would end the setting no matter the quoting; Install/Plan
+	// refuse one outright (validateSetup), and this keeps a direct render harmless.
+	s = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(s)
 	s = strings.ReplaceAll(s, "%", "%%")
 	if dollars {
 		s = strings.ReplaceAll(s, "$", "$$")

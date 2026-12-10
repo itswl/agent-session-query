@@ -513,8 +513,13 @@ func (ix *Index) known(ctx context.Context, source string) (map[string]known, er
 }
 
 // Forget removes every session of the stores that are not among keep. A store that was
-// configured once and is not anymore would otherwise stay in the index for good.
+// configured once and is not anymore would otherwise stay in the index for good. It runs
+// under syncMu, as a sync does: the snapshot of sids and their deletion are one step, so
+// a sync that writes a kept store's sessions in between cannot have them forgotten
+// under it, nor forgotten sessions reappear from its writes.
 func (ix *Index) Forget(ctx context.Context, keep []Store) (int, error) {
+	ix.syncMu.Lock()
+	defer ix.syncMu.Unlock()
 	names := make([]any, len(keep))
 	for i, st := range keep {
 		names[i] = st.Name

@@ -39,3 +39,21 @@ func TestDurMs(t *testing.T) {
 		}
 	}
 }
+
+// Totals saturate rather than wrap, and a subtraction a part exceeds stops at none.
+func TestUsageSaturates(t *testing.T) {
+	u := Usage{Input: math.MaxInt64, Output: math.MaxInt64, CacheRead: 7}
+	if got := u.Total(); got != math.MaxInt64 {
+		t.Errorf("Total = %d, want saturated at MaxInt64", got)
+	}
+	if got := u.Prompt(); got != math.MaxInt64 {
+		t.Errorf("Prompt = %d, want saturated at MaxInt64", got)
+	}
+	minus := Usage{Input: 3}.Minus(Usage{Input: 10, Output: -5})
+	if minus.Input != 0 {
+		t.Errorf("Minus input = %d, want clamped at 0", minus.Input)
+	}
+	if minus.Output != 5 {
+		t.Errorf("Minus output = %d, want 5 (0 - -5)", minus.Output)
+	}
+}

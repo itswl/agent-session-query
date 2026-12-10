@@ -557,7 +557,18 @@ func ShellArg(s string) string { return quoteArg(s, runtime.GOOS == "windows") }
 
 // quoteArg quotes for sh, or for cmd.exe — where a single quote is just a character and
 // only double quotes group.
+//
+// The Windows form is CRT/cmd quoting: embedded " is \", a trailing or pre-quote
+// backslash run is doubled so it cannot escape the closing quote, % is doubled (the
+// batch-file spelling; in an interactive cmd a %VAR% pair can still expand — a cwd
+// carrying one is hostile input, and `asq resume --run` does not use this line at all
+// on Windows, it execs argv directly), and CR/LF become spaces, since a newline in a
+// pasted or executed line is a second command. Residual: !VAR! delayed expansion
+// (cmd /V:ON only) cannot be escaped inside quotes.
 func quoteArg(s string, windows bool) string {
+	if windows {
+		s = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(s)
+	}
 	safe := s != ""
 	for _, r := range s {
 		switch {
@@ -571,7 +582,30 @@ func quoteArg(s string, windows bool) string {
 	case safe:
 		return s
 	case windows:
-		return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+		var b strings.Builder
+		b.WriteByte('"')
+		slashes := 0
+		for i := 0; i < len(s); i++ {
+			switch s[i] {
+			case '\\':
+				slashes++
+			case '"':
+				b.WriteString(strings.Repeat(`\`, 2*slashes+1))
+				b.WriteByte('"')
+				slashes = 0
+			case '%':
+				b.WriteString(strings.Repeat(`\`, slashes))
+				b.WriteString("%%")
+				slashes = 0
+			default:
+				b.WriteString(strings.Repeat(`\`, slashes))
+				b.WriteByte(s[i])
+				slashes = 0
+			}
+		}
+		b.WriteString(strings.Repeat(`\`, 2*slashes))
+		b.WriteByte('"')
+		return b.String()
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

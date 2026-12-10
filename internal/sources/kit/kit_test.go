@@ -1,6 +1,8 @@
 package kit
 
 import (
+	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -349,5 +351,111 @@ func TestLinesFromAPlace(t *testing.T) {
 	os.WriteFile(path, []byte(content[:at.At-1]), 0o644)
 	if Before(path, at) {
 		t.Error("a file cut short of the place is taken for the same")
+	}
+}
+
+// A bounded read refuses a file past its limit without holding it, whether the size is
+// known before the read or only at the byte past it; ReadJSON reads such a file as none.
+func TestReadLimited(t *testing.T) {
+	dir := t.TempDir()
+	big := filepath.Join(dir, "big.json")
+	os.WriteFile(big, []byte(`{"a":"`+strings.Repeat("x", 1<<20)+`"}`), 0o644)
+	if _, err := ReadLimited(big, 1024); err == nil {
+		t.Error("a file past the limit read whole")
+	} else if !strings.Contains(err.Error(), "larger than") && !errors.Is(err, ErrTooLarge) {
+		t.Errorf("err = %v, want ErrTooLarge", err)
+	}
+	// ReadJSON's own cap: a file past 4MiB is none, one under it is read
+	huge := filepath.Join(dir, "huge.json")
+	os.WriteFile(huge, []byte(`{"a":"`+strings.Repeat("x", 5<<20)+`"}`), 0o644)
+	if got := ReadJSON(huge); got != nil {
+		t.Error("an oversized JSON file read as an object")
+	}
+	small := filepath.Join(dir, "small.json")
+	os.WriteFile(small, []byte(`{"a":1}`), 0o644)
+	if got := ReadJSON(small); got["a"] != float64(1) {
+		t.Errorf("ReadJSON(small) = %v", got)
+	}
+	if _, err := ReadLimited(filepath.Join(dir, "missing"), 10); err == nil {
+		t.Error("a missing file read without error")
+	}
+	// Exactly at the limit reads; one byte over does not
+	exact := filepath.Join(dir, "exact")
+	os.WriteFile(exact, []byte("12345"), 0o644)
+	if data, err := ReadLimited(exact, 5); err != nil || string(data) != "12345" {
+		t.Errorf("at the limit: %q, %v", data, err)
+	}
+	if _, err := ReadLimited(exact, 4); err == nil {
+		t.Error("one past the limit read whole")
+	}
+}
+
+// Counts past what a time or an exit code can hold are none, not a platform's pick.
+func TestBoundedMillisAndExit(t *testing.T) {
+	if got := MillisTime(253402300799999); got.IsZero() || got.Year() != 9999 {
+		t.Errorf("MillisTime(max) = %v", got)
+	}
+	for _, ms := range []int64{-1, 253402300799999 + 1} {
+		if got := MillisTime(ms); !got.IsZero() {
+			t.Errorf("MillisTime(%d) = %v, want none", ms, got)
+		}
+	}
+	for value, want := range map[any]int{float64(3): 3, float64(-1): -1, float64(4000000000): 4000000000} {
+		if code, ok := ExitCode(value); !ok || *code != want {
+			t.Errorf("ExitCode(%v) = %v, %v; want %d", value, code, ok, want)
+		}
+	}
+	for _, value := range []any{float64(1.5), float64(1e300), float64(-2147483649), "3", nil} {
+		if code, ok := ExitCode(value); ok {
+			t.Errorf("ExitCode(%v) = %d, want none", value, *code)
+		}
+	}
+	if got := SaturatingAdd(1<<62, 1<<62); got != math.MaxInt64 {
+		t.Errorf("SaturatingAdd = %d, want saturated at MaxInt64", got)
+	}
+}
+
+// An empty "text" beside a "content" with words says the words: the empty one is no text.
+func TestContentTextFallsThroughEmpty(t *testing.T) {
+	v := map[string]any{"text": "", "content": []any{map[string]any{"text": "words"}}}
+	if got := ContentText(v); got != "words" {
+		t.Errorf("ContentText = %q, want words", got)
+	}
+	v = map[string]any{"text": []any{}, "thinking": "thought"}
+	if got := ContentText(v); got != "thought" {
+		t.Errorf("ContentText = %q, want thought", got)
+	}
+}
+
+// A directory whose name holds pattern characters is that directory when it is there.
+func TestGlobLiteralMetacharDir(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "a[1]"), 0o755)
+	os.MkdirAll(filepath.Join(root, "a1"), 0o755)
+	os.WriteFile(filepath.Join(root, "a[1]", "one.jsonl"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(root, "a1", "two.jsonl"), []byte("x"), 0o644)
+	got, err := Glob(filepath.Join(root, "a[1]", "*.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || filepath.Base(got[0]) != "one.jsonl" {
+		t.Errorf("Glob(a[1]/*.jsonl) = %v, want only a[1]/one.jsonl", got)
+	}
+}
+
+// Within resolves both sides: a link out of the root is outside, a root reached through
+// a link contains its own.
+func TestWithin(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(outside, "f"), []byte("x"), 0o644)
+	if err := os.Symlink(filepath.Join(outside, "f"), filepath.Join(root, "link")); err != nil {
+		t.Skip("no symlinks here:", err)
+	}
+	if Within(root, filepath.Join(root, "link")) {
+		t.Error("a link out of the root is within it")
+	}
+	os.WriteFile(filepath.Join(root, "real"), []byte("x"), 0o644)
+	if !Within(root, filepath.Join(root, "real")) {
+		t.Error("a plain file is not within its directory")
 	}
 }

@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -72,16 +73,17 @@ var Spec = sources.Spec{
 	},
 	// 3: the row that closes a failed turn is the error its turn ended on, not a reply
 	// 4: what Hermes writes in the user's seat of its own opens no turn
-	Reads: 4,
+	Reads: 5, // 5: a file session's totals carry the reasoning the database row keeps apart
 	Store: "~/.hermes/state.db (or ~/.hermes/sessions/sessions.json + <id>.jsonl), and the same of each profile under ~/.hermes/profiles/<name>/",
 }
 
 // Source is one Hermes home: its own store, and each named profile's.
 type Source struct {
-	home   string
-	mu     sync.Mutex
-	known  []*store // every store found so far, each with what it remembers of its database
-	stores []*store // those there now: the home's own first
+	home    string
+	mu      sync.Mutex
+	known   []*store // every store found so far, each with what it remembers of its database
+	stores  []*store // those there now: the home's own first
+	findErr error    // why the last look for profiles fell short, said by Scan beside the refs
 }
 
 // store is one home's sessions: the database, and the older index beside it. profile is
@@ -102,11 +104,12 @@ type listed struct {
 
 func (s *Source) Location() string { return s.home }
 
-// each is the stores there now.
+// each is the stores there now: a copy, so the next find — which rebuilds the slice
+// under the lock — cannot move the slice a caller is walking.
 func (s *Source) each() []*store {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.stores
+	return append([]*store(nil), s.stores...)
 }
 
 // Exists: any store is enough, the home's or a profile's. Newer Hermes writes no
@@ -139,14 +142,22 @@ func (s *Source) find() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stores = s.stores[:0]
+	s.findErr = nil
 	s.add(s.home, profileOf(s.home), true)
-	entries, _ := os.ReadDir(filepath.Join(s.home, "profiles"))
+	entries, err := os.ReadDir(filepath.Join(s.home, "profiles"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// Profiles there may be that this scan will not list: said beside the refs, so
+		// the list is not taken for whole — as a store that cannot be read is.
+		s.findErr = err
+	}
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
 		dir := filepath.Join(s.home, "profiles", e.Name())
-		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+		// A profile is a home under this one: a link among them resolving out of the
+		// home is not a profile of it, and its sessions are not its own to list
+		if info, err := os.Stat(dir); err == nil && info.IsDir() && kit.Within(s.home, dir) {
 			s.add(dir, e.Name(), false)
 		}
 	}
@@ -229,7 +240,9 @@ func homeOf(path string) string {
 func (s *Source) Scan(ctx context.Context) ([]sources.Ref, error) {
 	s.find()
 	var refs []sources.Ref
-	var err error
+	s.mu.Lock()
+	err := s.findErr
+	s.mu.Unlock()
 	for _, st := range s.each() {
 		more, why := st.scan(ctx)
 		refs = append(refs, more...)
@@ -338,7 +351,7 @@ FROM sessions s`)
 				stamp: strings.Join([]string{
 					strconv.FormatInt(kit.Int(maxID), 36), strconv.FormatInt(kit.Int(count), 36),
 					strconv.FormatInt(kit.Int(ended), 36), strconv.FormatInt(kit.Int(activity), 36),
-					strconv.FormatInt(kit.Int(archived)*2+kit.Int(hidden), 36), strconv.FormatInt(kit.Int(in)+kit.Int(outTok), 36),
+					strconv.FormatInt(kit.SaturatingAdd(kit.Int(archived)*2, kit.Int(hidden)), 36), strconv.FormatInt(kit.SaturatingAdd(kit.Int(in), kit.Int(outTok)), 36),
 					strconv.FormatInt(kit.Int(rev), 36), jsonmap.StampOf(title.String, name.String),
 				}, "."),
 				at: kit.Epoch(at),
@@ -444,19 +457,30 @@ func (st *store) read(ctx context.Context, ref sources.Ref, w *transcript.Writer
 		w.S.Model = kit.Str(info["model"])
 		w.S.StartedAt, w.S.UpdatedAt = entry.Created(), entry.Updated()
 		// Hermes totals a session rather than its responses: the totals stand in for a sum
-		// nothing can compute
+		// nothing can compute. The reasoning is kept apart, as the database row keeps it
+		// (sessionRow): the index's reasoning_tokens is the same counter, and a file read
+		// without the database totals the session the same way the row would.
 		u := model.Usage{Input: kit.Count(info["input_tokens"]), Output: kit.Count(info["output_tokens"]),
-			CacheRead: kit.Count(info["cache_read_tokens"]), CacheWrite: kit.Count(info["cache_write_tokens"])}
+			CacheRead: kit.Count(info["cache_read_tokens"]), CacheWrite: kit.Count(info["cache_write_tokens"]),
+			Reasoning: kit.Count(info["reasoning_tokens"])}
 		cost := jsonmap.Cost(info["estimated_cost_usd"])
 		if !u.IsZero() || cost > 0 {
 			w.S.Recorded = &model.Recorded{Usage: &u, CostUSD: cost}
 		}
 	}
+	if err := st.index.Err(); err != nil {
+		w.Unread("index:unreadable") // the record above is the last one read, if any
+	}
 	if kit.Exists(st.db) {
-		_ = kit.ReadDB(ctx, st.db, func(db *sql.DB) error {
+		// The transcript is what is read here and the row only what it says about the
+		// session: a row that cannot be read leaves the index's word standing, and is
+		// said so rather than swallowed — the session is short by what the row held
+		if err := kit.ReadDB(ctx, st.db, func(db *sql.DB) error {
 			_, err := sessionRow(ctx, db, w.S.ID, &w.S)
 			return err
-		})
+		}); err != nil {
+			w.Unread("session:unreadable")
+		}
 	}
 	reader := &jsonmap.Reader{Model: w.S.Model, Unread: w.Unread}
 	if err := reader.ReadFile(ctx, ref.Key, w); err != nil {
@@ -596,15 +620,16 @@ func messages(ctx context.Context, db *sql.DB, id, sessionModel string) ([]trans
 	if !cols["reasoning"] {
 		reasoning = col("reasoning_content")
 	}
-	rows, err := db.QueryContext(ctx, `
-SELECT rowid, id, role, content, `+reasoning+`, `+col("tool_calls")+`, `+col("tool_name")+`, `+col("tool_call_id")+`,
-       `+col("active")+`, `+col("display_metadata")+`, `+col("display_kind")+`, `+col("_compressed_summary")+`,
-       `+col("finish_reason")+`, timestamp
-FROM messages WHERE session_id = ?`+shown(cols)+` ORDER BY rowid`, id)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
+	// Rows are fetched a batch at a time, in rowid order, rather than the whole session
+	// in one query: the collapse below still holds one entry per distinct message (a
+	// later copy can replace an earlier one's words, which no streaming read can undo),
+	// but no query result holds the session whole while it is read.
+	const batch = 512
+	query := `
+SELECT rowid, id, role, content, ` + reasoning + `, ` + col("tool_calls") + `, ` + col("tool_name") + `, ` + col("tool_call_id") + `,
+       ` + col("active") + `, ` + col("display_metadata") + `, ` + col("display_kind") + `, ` + col("_compressed_summary") + `,
+       ` + col("finish_reason") + `, timestamp
+FROM messages WHERE session_id = ?` + shown(cols) + ` ORDER BY rowid LIMIT ? OFFSET ?`
 
 	type rowOf struct {
 		msg    transcript.Message
@@ -618,89 +643,103 @@ FROM messages WHERE session_id = ?`+shown(cols)+` ORDER BY rowid`, id)
 	// noticed says the last row in the user's seat was Hermes's own notice, not the person's
 	// words: what the model says to it, up to the person's next words, answers the notice
 	noticed := false
-	for rows.Next() {
-		// The row's position is its rowid — the id column is an integer in current Hermes
-		// and was text before, and nothing forces it to be unique
-		// The two flags are read as whatever the column holds: a value of another type in
-		// one row is that row's flag unknown, not the whole session unreadable
-		var rid sql.NullInt64
-		var role, content, think, calls, tool, callID, meta, kind, finish sql.NullString
-		var mid, ts, activeV, summaryV any
-		if err := rows.Scan(&rid, &mid, &role, &content, &think, &calls, &tool, &callID, &activeV, &meta, &kind, &summaryV, &finish, &ts); err != nil {
+	for offset := 0; ; offset += batch {
+		rows, err := db.QueryContext(ctx, query, id, batch, offset)
+		if err != nil {
 			return nil, nil, err
 		}
-		// Rows the model reads but nobody typed, and the ones Hermes itself leaves out
-		if modelOnly(meta.String) || kind.String == "hidden" {
-			continue
-		}
-		if b, ok := mid.([]byte); ok {
-			mid = string(b)
-		}
-		if b, ok := ts.([]byte); ok {
-			ts = string(b)
-		}
-		m := transcript.Message{ID: kit.Text(mid), At: kit.Time(ts)}
-		var then []transcript.Block
-		switch role.String {
-		case "user":
-			m, then = userRow(m, kind.String, content.String, meta.String)
-			if m.Role == transcript.User {
-				noticed = m.Injected
+		n := 0
+		for rows.Next() {
+			n++
+			// The row's position is its rowid — the id column is an integer in current Hermes
+			// and was text before, and nothing forces it to be unique
+			// The two flags are read as whatever the column holds: a value of another type in
+			// one row is that row's flag unknown, not the whole session unreadable
+			var rid sql.NullInt64
+			var role, content, think, calls, tool, callID, meta, kind, finish sql.NullString
+			var mid, ts, activeV, summaryV any
+			if err := rows.Scan(&rid, &mid, &role, &content, &think, &calls, &tool, &callID, &activeV, &meta, &kind, &summaryV, &finish, &ts); err != nil {
+				rows.Close()
+				return nil, nil, err
 			}
-		case "assistant":
-			if failedTurn(kind.String, content.String) {
-				// The row Hermes writes to close a turn that ended without a reply is not
-				// the model's answer: the turn ended on what it says went wrong
-				m.Role = transcript.System
-				m.Blocks = []transcript.Block{transcript.EventOf(model.EventError, turnFailure(meta.String, content.String))}
-				break
+			// Rows the model reads but nobody typed, and the ones Hermes itself leaves out
+			if modelOnly(meta.String) || kind.String == "hidden" {
+				continue
 			}
-			m.Role = transcript.Assistant
-			m.Model, m.Stop = sessionModel, finish.String
-			if flag(summaryV, 0) != 0 {
-				// The summary compression put in the place of what it folded away
-				m.Role = transcript.System
-				m.Blocks = []transcript.Block{transcript.EventOf(model.EventCompaction, content.String)}
-			} else {
-				text := content.String
-				if noticed && silent(text) {
-					// The model chose to say nothing to a notice — Hermes writes the marker
-					// itself when it said nothing at all. It is no answer: read as one, it
-					// would stand in for the answer the turn the notice came in already had
-					text = ""
+			if b, ok := mid.([]byte); ok {
+				mid = string(b)
+			}
+			if b, ok := ts.([]byte); ok {
+				ts = string(b)
+			}
+			m := transcript.Message{ID: kit.Text(mid), At: kit.Time(ts)}
+			var then []transcript.Block
+			switch role.String {
+			case "user":
+				m, then = userRow(m, kind.String, content.String, meta.String)
+				if m.Role == transcript.User {
+					noticed = m.Injected
 				}
-				m.Blocks = jsonmap.Assistant(think.String, text, []byte(calls.String))
+			case "assistant":
+				if failedTurn(kind.String, content.String) {
+					// The row Hermes writes to close a turn that ended without a reply is not
+					// the model's answer: the turn ended on what it says went wrong
+					m.Role = transcript.System
+					m.Blocks = []transcript.Block{transcript.EventOf(model.EventError, turnFailure(meta.String, content.String))}
+					break
+				}
+				m.Role = transcript.Assistant
+				m.Model, m.Stop = sessionModel, finish.String
+				if flag(summaryV, 0) != 0 {
+					// The summary compression put in the place of what it folded away
+					m.Role = transcript.System
+					m.Blocks = []transcript.Block{transcript.EventOf(model.EventCompaction, content.String)}
+				} else {
+					text := content.String
+					if noticed && silent(text) {
+						// The model chose to say nothing to a notice — Hermes writes the marker
+						// itself when it said nothing at all. It is no answer: read as one, it
+						// would stand in for the answer the turn the notice came in already had
+						text = ""
+					}
+					m.Blocks = jsonmap.Assistant(think.String, text, []byte(calls.String))
+				}
+			case "tool":
+				// One row is one result: the content is the tool's output, tool_name which tool
+				// ran and tool_call_id which call it answers. Hermes does not record whether it
+				// succeeded, so the result carries no status.
+				m.Role = transcript.ToolRole
+				m.Blocks = []transcript.Block{jsonmap.Result(callID.String, tool.String, content.String)}
+			case "session_meta":
+				// Where Hermes notes what a session opened with; the session row says the same
+			case "system":
+				// The system prompt: what the model was told to be, not something said
+			default:
+				unread = append(unread, unknownRole(role.String))
 			}
-		case "tool":
-			// One row is one result: the content is the tool's output, tool_name which tool
-			// ran and tool_call_id which call it answers. Hermes does not record whether it
-			// succeeded, so the result carries no status.
-			m.Role = transcript.ToolRole
-			m.Blocks = []transcript.Block{jsonmap.Result(callID.String, tool.String, content.String)}
-		case "session_meta":
-			// Where Hermes notes what a session opened with; the session row says the same
-		case "system":
-			// The system prompt: what the model was told to be, not something said
-		default:
-			unread = append(unread, unknownRole(role.String))
-		}
-		if len(m.Blocks) == 0 {
-			continue
-		}
-		live := flag(activeV, 1)
-		// The identity Hermes collapses on: who said it, what, when, and which call
-		key := sha256.Sum256([]byte(strings.Join([]string{role.String, content.String, timeKey(ts), callID.String, calls.String, tool.String}, "\x00")))
-		if i, seen := at[key]; seen {
-			if kept := order[i]; live > kept.active || (live == kept.active && rid.Int64 > kept.id) {
-				order[i] = rowOf{m, then, live, rid.Int64}
+			if len(m.Blocks) == 0 {
+				continue
 			}
-			continue
+			live := flag(activeV, 1)
+			// The identity Hermes collapses on: who said it, what, when, and which call
+			key := sha256.Sum256([]byte(strings.Join([]string{role.String, content.String, timeKey(ts), callID.String, calls.String, tool.String}, "\x00")))
+			if i, seen := at[key]; seen {
+				if kept := order[i]; live > kept.active || (live == kept.active && rid.Int64 > kept.id) {
+					order[i] = rowOf{m, then, live, rid.Int64}
+				}
+				continue
+			}
+			at[key] = len(order)
+			order = append(order, rowOf{m, then, live, rid.Int64})
 		}
-		at[key] = len(order)
-		order = append(order, rowOf{m, then, live, rid.Int64})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, err
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, nil, err
+		}
+		if n < batch {
+			break
+		}
 	}
 	out := make([]transcript.Message, 0, len(order))
 	for _, r := range order {

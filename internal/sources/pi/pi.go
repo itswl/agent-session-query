@@ -60,7 +60,7 @@ var Spec = sources.Spec{
 	Resume: "pi --session",
 	// Set by its bash tool (docs/environment-variables.md): the id in <time>_<id>.jsonl
 	SessionVars: []string{"PI_SESSION_ID"},
-	Reads:       3,
+	Reads:       4, // 4: usage counters read as numbers that need not be whole int64s
 	Store:       "~/.pi/agent/sessions/<project>/<time>_<id>.jsonl",
 }
 
@@ -161,22 +161,26 @@ type nestedCalls struct {
 // from or written to cache, and pi's own total is input + output + cacheRead + cacheWrite
 // (measured: it held on all 511 assistant messages of one machine) — and reasoning is
 // counted inside output, so the canonical record takes the counters as they are.
+//
+// The counters are float64, read by model.TokensOf as kit.Count reads a JSON number:
+// pi writes them whole, but a fractional or past-an-int64 figure must cost that counter
+// alone — decoded into an int64 it would fail the whole row, message and all.
 type usage struct {
-	Input      int64 `json:"input"`
-	Output     int64 `json:"output"`
-	CacheRead  int64 `json:"cacheRead"`
-	CacheWrite int64 `json:"cacheWrite"`
-	Reasoning  int64 `json:"reasoning"`
+	Input      float64 `json:"input"`
+	Output     float64 `json:"output"`
+	CacheRead  float64 `json:"cacheRead"`
+	CacheWrite float64 `json:"cacheWrite"`
+	Reasoning  float64 `json:"reasoning"`
 	Cost       struct {
 		Total float64 `json:"total"`
 	} `json:"cost"`
 }
 
-// canonical is the call's counters, each read by model.Tokens: one below zero or past
+// canonical is the call's counters, each read by model.TokensOf: one below zero or past
 // what any response counts is damage and counts 0, and the rest of the call is kept.
 func (u *usage) canonical() *model.Usage {
-	return &model.Usage{Input: model.Tokens(u.Input), Output: model.Tokens(u.Output), CacheRead: model.Tokens(u.CacheRead),
-		CacheWrite: model.Tokens(u.CacheWrite), Reasoning: model.Tokens(u.Reasoning)}
+	return &model.Usage{Input: model.TokensOf(u.Input), Output: model.TokensOf(u.Output), CacheRead: model.TokensOf(u.CacheRead),
+		CacheWrite: model.TokensOf(u.CacheWrite), Reasoning: model.TokensOf(u.Reasoning)}
 }
 
 // costUSD is what the call cost, read by jsonmap.Cost — the rule for a price in pi-ai's

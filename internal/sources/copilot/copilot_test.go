@@ -615,8 +615,8 @@ func TestUsage(t *testing.T) {
 		{"the cache inside the input", usage{InputTokens: 100, CacheReadTokens: 60, CacheWriteTokens: 30, OutputTokens: 9, ReasoningTokens: 4},
 			model.Usage{Input: 10, CacheRead: 60, CacheWrite: 30, Output: 9, Reasoning: 4}, 0},
 		{"no cache", usage{InputTokens: 100, OutputTokens: 9}, model.Usage{Input: 100, Output: 9}, 0},
-		// an input smaller than its cache cannot hold it, and stands
-		{"a cache the input cannot hold", usage{InputTokens: 10, CacheReadTokens: 60}, model.Usage{Input: 10, CacheRead: 60}, 0},
+		// an input smaller than its cache cannot hold it: the subtraction clamps at none
+		{"a cache the input cannot hold", usage{InputTokens: 10, CacheReadTokens: 60}, model.Usage{Input: 0, CacheRead: 60}, 0},
 		{"counts that cannot be", usage{InputTokens: -5, OutputTokens: 1e300, CacheReadTokens: -1}, model.Usage{}, 0},
 	} {
 		if got := *c.u.canonical(); got != c.want {

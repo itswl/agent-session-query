@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"path"
+	"sort"
 	"strings"
 	"unicode"
 
@@ -140,9 +141,20 @@ func callFacts(kind string, input json.RawMessage) (files []string, command stri
 	if json.Unmarshal(input, &args) != nil {
 		return nil, ""
 	}
+	// Two keys can fold to one (file_path beside filePath): which of them a folded key
+	// holds must not depend on map order, so keys are folded in sorted order and the
+	// first of two colliding spellings stands — the same transcript reads the same
+	// every time.
 	folded := make(map[string]any, len(args))
-	for k, v := range args {
-		folded[foldKey(k)] = v
+	argKeys := make([]string, 0, len(args))
+	for k := range args {
+		argKeys = append(argKeys, k)
+	}
+	sort.Strings(argKeys)
+	for _, k := range argKeys {
+		if _, held := folded[foldKey(k)]; !held {
+			folded[foldKey(k)] = args[k]
+		}
 	}
 	for _, key := range fileKeys {
 		if s, ok := folded[key].(string); ok && strings.TrimSpace(s) != "" {

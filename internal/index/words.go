@@ -38,19 +38,59 @@ func spaced(r rune) bool {
 	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
 }
 
+// runeClass is what the rune before a combining mark was, apart from other marks: alone
+// looks back over a run of marks for it, and segment carries it forward instead, so a
+// long run of marks is one pass and not one look-back per mark.
+type runeClass int
+
+const (
+	classNone   runeClass = iota // nothing stands before, or only marks
+	classWord                    // a letter or a digit, not of a spaceless script
+	classOther                   // anything else that is not a mark
+	classSpaced                  // a character of a script written without spaces
+)
+
+// classOf is the class of r, for the mark that may follow it; a mark leaves the class of
+// what stands before the run as it was.
+func classOf(r rune) runeClass {
+	switch {
+	case spaced(r):
+		return classSpaced
+	case unicode.Is(unicode.M, r):
+		return classNone // set by the caller: a mark alone changes nothing
+	case unicode.IsLetter(r) || unicode.IsDigit(r):
+		return classWord
+	default:
+		return classOther
+	}
+}
+
+// aloneAt reports whether a combining mark after a base of class c begins no word: no
+// letter or digit stands before it, apart from other marks.
+func aloneAt(c runeClass) bool { return c != classWord }
+
 // segment is text as the words table takes it: every character of a spaceless script set
 // apart, and a combining mark that begins no word left out. Text with neither comes back as
 // it was, without a copy.
 func segment(s string) string {
+	base := classNone
 	i := 0
 	for i < len(s) {
 		if s[i] < utf8.RuneSelf {
+			if c := s[i]; c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
+				base = classWord
+			} else {
+				base = classOther
+			}
 			i++
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])
-		if alone(s, i, r) {
+		if spaced(r) || unicode.Is(unicode.M, r) && aloneAt(base) {
 			break
+		}
+		if c := classOf(r); c != classNone {
+			base = c
 		}
 		i += size
 	}
@@ -67,40 +107,18 @@ func segment(s string) string {
 			b.WriteByte(' ')
 			b.WriteRune(r)
 			b.WriteByte(' ')
-		case alone(s, i, r):
-			// a mark that begins no word: left out
+			base = classSpaced
+		case unicode.Is(unicode.M, r) && aloneAt(base):
+			// a mark that begins no word: left out; the base is unchanged
 		default:
 			b.WriteRune(r)
+			if c := classOf(r); c != classNone {
+				base = c
+			}
 		}
 		i += size
 	}
 	return b.String()
-}
-
-// alone reports whether the character r at s[i] is not read on with the text around it, as
-// the words table takes it: a character of a spaceless script, which stands as a word of
-// its own; or a combining mark that begins no word — no letter or digit stands before it,
-// apart from other marks — which is left out. The table counts a mark among its
-// characters, and would make such a one a word of its own, where eachToken reads it as
-// nothing.
-func alone(s string, i int, r rune) bool {
-	if spaced(r) {
-		return true
-	}
-	if !unicode.Is(unicode.M, r) {
-		return false
-	}
-	for j := i; j > 0; {
-		p, size := utf8.DecodeLastRuneInString(s[:j])
-		if spaced(p) {
-			return true
-		}
-		if !unicode.Is(unicode.M, p) {
-			return !unicode.IsLetter(p) && !unicode.IsDigit(p)
-		}
-		j -= size
-	}
-	return true
 }
 
 // eachToken calls fn with where each word of text starts and ends, the way the words table
@@ -397,8 +415,13 @@ func (t Term) expr() string {
 		}
 		expr = "(" + strings.Join(forms, " OR ") + ")"
 	}
-	if t.Column != "" {
-		expr = "{" + t.Column + "}: " + expr
+	// A column a query could not name (see ParseQuery) is no column at all: a term built
+	// by hand with one would otherwise put text the table has no column for into its syntax
+	if col := strings.ToLower(t.Column); col != "" {
+		if !columns[col] {
+			return ""
+		}
+		expr = "{" + col + "}: " + expr
 	}
 	return expr
 }

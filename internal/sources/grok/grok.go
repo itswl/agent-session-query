@@ -97,7 +97,7 @@ func (s *Source) Scan(ctx context.Context) ([]sources.Ref, error) {
 		if root == "" {
 			continue
 		}
-		groups, err := subdirs(root)
+		groups, err := subdirs(root, root)
 		if err != nil {
 			return nil, err
 		}
@@ -105,7 +105,7 @@ func (s *Source) Scan(ctx context.Context) ([]sources.Ref, error) {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			dirs, err := subdirs(group)
+			dirs, err := subdirs(group, root)
 			if err != nil {
 				// One directory that cannot be read is not the store that cannot: the rest
 				// is listed, and the error says the list is short
@@ -124,8 +124,10 @@ func (s *Source) Scan(ctx context.Context) ([]sources.Ref, error) {
 
 // subdirs lists the directories inside dir. One that is not there holds nothing; one that
 // cannot be read is an error, so that a store nobody could look into is not taken for an
-// empty one and its sessions for deleted.
-func subdirs(dir string) ([]string, error) {
+// empty one and its sessions for deleted. A directory reached through a link must
+// resolve inside root (itself resolved first): a grouped session is looked up under the
+// store, not wherever a link in it points.
+func subdirs(dir, root string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -140,7 +142,7 @@ func subdirs(dir string) ([]string, error) {
 		case e.IsDir():
 			out = append(out, path)
 		case e.Type()&fs.ModeSymlink != 0:
-			if info, err := os.Stat(path); err == nil && info.IsDir() {
+			if info, err := os.Stat(path); err == nil && info.IsDir() && kit.Within(root, path) {
 				out = append(out, path)
 			}
 		}
@@ -168,10 +170,14 @@ func refOf(dir, group string) (sources.Ref, bool) {
 	return sources.Ref{Key: dir, Stamp: kit.StampInfo(info) + ";" + rest, ModTime: mod}, true
 }
 
+// maxSummaryFile bounds what a read holds of a summary.json: an id, titles and times —
+// never megabytes. Past it the read fails as unreadable rather than holding the file.
+const maxSummaryFile = 4 << 20
+
 // Read parses one session directory.
 func (s *Source) Read(ctx context.Context, ref sources.Ref, w *transcript.Writer) error {
 	dir := ref.Key
-	raw, err := os.ReadFile(filepath.Join(dir, summaryFile))
+	raw, err := kit.ReadLimited(filepath.Join(dir, summaryFile), maxSummaryFile)
 	if err != nil {
 		return err
 	}
@@ -233,7 +239,9 @@ func cwdOf(recorded, groupDir string) string {
 	if recorded != "" {
 		return recorded
 	}
-	if raw, err := os.ReadFile(filepath.Join(groupDir, ".cwd")); err == nil {
+	// A .cwd names one directory: past a path's own length it is not one, and the encoded
+	// group name below is the fallback either way
+	if raw, err := kit.ReadLimited(filepath.Join(groupDir, ".cwd"), 4096); err == nil {
 		if cwd := strings.TrimSpace(string(raw)); cwd != "" {
 			return cwd
 		}

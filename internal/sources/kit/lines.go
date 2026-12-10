@@ -279,9 +279,41 @@ func Objects(path string, fn func(obj map[string]any) bool) error {
 	})
 }
 
-// ReadJSON decodes a JSON file holding one object; nil when it is missing or is not one.
+// ErrTooLarge reports a file past the limit a bounded read was given. It is matched with
+// errors.Is: ReadLimited wraps it with the path and the limit.
+var ErrTooLarge = errors.New("file larger than the read limit")
+
+// ReadLimited reads a whole file, but no more than limit bytes of it: a file already
+// stat'ed past the limit is refused without being read, and one that grows past it while
+// being read is refused at the byte past. A missing file's error is the open's, unwrapped.
+func ReadLimited(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err == nil && info.Size() > limit {
+		return nil, fmt.Errorf("%s: %w (%d > %d bytes)", path, ErrTooLarge, info.Size(), limit)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s: %w (> %d bytes)", path, ErrTooLarge, limit)
+	}
+	return data, nil
+}
+
+// maxJSONFile bounds what ReadJSON reads of one file: the objects it decodes are a
+// session's summary, settings or meta — hundreds of bytes written by a CLI, never
+// megabytes. A larger file is not one of those, and is read as none rather than held whole.
+const maxJSONFile = 4 << 20
+
+// ReadJSON decodes a JSON file holding one object; nil when it is missing, past
+// maxJSONFile, or is not one.
 func ReadJSON(path string) map[string]any {
-	data, err := os.ReadFile(path)
+	data, err := ReadLimited(path, maxJSONFile)
 	if err != nil {
 		return nil
 	}

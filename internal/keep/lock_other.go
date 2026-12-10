@@ -24,8 +24,17 @@ func lockSettings(state string) (func(), error) {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 		if err == nil {
 			return func() {
-				os.Remove(path) //nolint:errcheck // the holder is done either way
-				f.Close()       //nolint:errcheck
+				// Close before removing: on Windows an open file cannot be
+				// deleted, and a lock file that survives its holder deadlocks
+				// every later waiter. The file existing is the lock, so while
+				// it stands nobody new can take it — no window opens here.
+				f.Close() //nolint:errcheck
+				for range 50 {
+					if err := os.Remove(path); err == nil || errors.Is(err, fs.ErrNotExist) {
+						break
+					}
+					time.Sleep(time.Millisecond)
+				}
 			}, nil
 		}
 		if !errors.Is(err, fs.ErrExist) {

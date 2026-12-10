@@ -463,9 +463,10 @@ func (s *Source) Read(ctx context.Context, ref sources.Ref, w *transcript.Writer
 			// queue a prompt typed mid-turn waits in (the prompt is a queued_command
 			// attachment), a call or hook still running (its result says how it ended)
 			return true
-		case "api-request", "api-request-shape", "api-request-blob", "api-request-resumed":
-			// The CLI's log of the requests it sent, and of one taken up again after a
-			// restart: each answer is read from its own rows
+		case "api-request", "api-request-shape", "api-request-blob", "api-request-resumed", "api-request-route":
+			// The CLI's log of the requests it sent, of one taken up again after a restart, and
+			// of the route they took — by which provider, with which kind of credential, which
+			// is all the row holds (2.1.337 writes it): each answer is read from its own rows
 			return true
 		case "file-history-snapshot", "file-history-delta", "attribution-snapshot", "content-replacement":
 			// Checkpoints of the files the session edited, kept for a rewind and for saying

@@ -505,6 +505,10 @@ func passedOverRows() []any {
 		M{"type": "attachment", "attachment": M{"type": "repl_mcp_servers", "content": "MCP servers: none"}},
 		M{"type": "attachment", "attachment": M{"type": "hook_plugin_listing"}},
 		M{"type": "system", "subtype": "model_refusal_no_fallback", "uuid": "r1", "timestamp": "2026-10-01T10:00:09Z", "content": "", "originalModel": "claude-opus"},
+		// What 2.1.337 writes beside: the route a request took, by provider and by kind of credential
+		M{"type": "api-request-route", "provider": "anthropic", "credential": "login", "sessionId": "sess-1"},
+		M{"type": "api-request-route", "provider": "customEndpoint", "credential": "token", "sessionId": "sess-1"},
+		M{"type": "api-request-route", "provider": "unrecorded", "credential": "unrecorded", "sessionId": "sess-1"},
 	}
 }
 

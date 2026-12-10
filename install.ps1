@@ -9,6 +9,8 @@
 #   $env:INSTALL_DIR = 'D:\bin'  somewhere else than %LOCALAPPDATA%\Programs\asq, or than where
 #                                the asq on the PATH is
 #   $env:ASQ_REPO = 'you/fork'   releases of a fork
+#   $env:ASQ_ALLOW_DOWNGRADE = '1'   reinstall the same version, or an older one
+#   $env:ASQ_SKIP_ATTESTATION = '1'  skip the gh attestation check (warned)
 $ErrorActionPreference = 'Stop'
 
 $repo = if ($env:ASQ_REPO) { $env:ASQ_REPO } else { 'itswl/agent-session-query' }
@@ -41,6 +43,17 @@ if (-not $version) {
     $version = $latest.tag_name
 }
 if (-not $version) { throw "could not find the latest release; name one: `$env:VERSION = 'v1.2.0'" }
+# The version goes into a URL below: it must be a plain release tag.
+if ($version -notmatch '^v\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$') {
+    throw "VERSION must look like v1.2.0 (optionally -pre or +build), not: $version"
+}
+# Refuse to go backwards (or reinstall the same) over an asq already installed, unless asked.
+if ($was -and $was -match '^v\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$' -and $env:ASQ_ALLOW_DOWNGRADE -ne '1') {
+    $core = { param($v) [version](($v.TrimStart('v') -split '[-+]')[0]) }
+    if ((& $core $version) -le (& $core $was)) {
+        throw "$version is not newer than the asq already installed ($was at $($current.Source)): refusing (set `$env:ASQ_ALLOW_DOWNGRADE = '1' to install it anyway)"
+    }
+}
 
 $archive = "asq-windows-$arch.zip"
 $base = "https://github.com/$repo/releases/download/$version"
@@ -63,7 +76,36 @@ try {
         throw "checksum mismatch for ${archive}: published '$expected', got '$actual'"
     }
 
+    # A build attestation says who built the archive (the checksum only says the download
+    # matches what this same origin published). When gh is there it must verify; when it
+    # is not, install goes on, warned.
+    if ($env:ASQ_SKIP_ATTESTATION) {
+        Write-Warning "ASQ_SKIP_ATTESTATION is set: not verifying the build attestation"
+    } elseif (Get-Command gh -ErrorAction SilentlyContinue) {
+        gh attestation verify (Join-Path $tmp $archive) --repo $repo
+        if ($LASTEXITCODE -ne 0) { throw "gh attestation verify failed for ${archive}: refusing to install it" }
+    } else {
+        Write-Warning "gh is not installed, so no build-attestation check; the checksum is same-origin only"
+    }
+
+    # Only asq.exe is taken from the archive, and no entry may point outside $tmp.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $tmp $archive))
+    try {
+        foreach ($entry in $zip.Entries) {
+            if ($entry.FullName -match '^(\\|/)' -or $entry.FullName -match '(^|\\|/)\.\.(\\|/|$)') {
+                throw "$archive holds an entry with an absolute or parent path: refusing"
+            }
+        }
+        if (-not ($zip.Entries | Where-Object { $_.FullName -eq 'asq.exe' })) {
+            throw "$archive has no asq.exe entry"
+        }
+    } finally { $zip.Dispose() }
     Expand-Archive -Path (Join-Path $tmp $archive) -DestinationPath $tmp -Force
+    $exe = Get-Item (Join-Path $tmp 'asq.exe')
+    if ($exe.PSIsContainer -or ($exe.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "the extracted asq.exe is not a plain file"
+    }
     New-Item -ItemType Directory -Path $installDir -Force | Out-Null
     try {
         Move-Item -Path (Join-Path $tmp 'asq.exe') -Destination $target -Force

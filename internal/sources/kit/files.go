@@ -2,10 +2,32 @@ package kit
 
 import (
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// Within reports whether path, with its symlinks resolved, lies inside root, likewise
+// resolved — so a store that is itself a symlink contains what is under it, and a link
+// inside the store pointing out of it does not. A path that cannot be resolved (gone,
+// or a dangling link) is within nothing. Where a caller has no root to judge against it
+// cannot use this, and says so instead of guessing one.
+func Within(root, path string) bool {
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		root, err = filepath.Abs(root)
+		if err != nil {
+			return false
+		}
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(root, resolved)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
 
 // Exists reports whether a path is there.
 func Exists(path string) bool {

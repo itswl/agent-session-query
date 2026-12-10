@@ -52,6 +52,7 @@ var Spec = sources.Spec{
 	// project's directory as its own.
 	Resume:     "gemini --resume",
 	ResumeHere: true,
+	Keeps:      true, // its adapter is a Keeper (Files below)
 	// A file with no metadata line goes by its own name (session-<time>-<id>), which is
 	// not an id --resume takes
 	Resumable: func(id string) bool { return !strings.HasPrefix(id, "session-") },

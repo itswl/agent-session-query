@@ -53,7 +53,38 @@ func Load(state string) (Settings, error) {
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return Settings{}, errors.New(filepath.Join(state, settingsFile) + ": " + err.Error())
 	}
+	if s.Dir != "" {
+		// The folder as an absolute path, whatever the working directory of whoever
+		// reads the settings later: a relative one would move with the process
+		if abs, err := filepath.Abs(s.Dir); err == nil {
+			s.Dir = abs
+		}
+	}
 	return s, nil
+}
+
+// Update loads the settings in a state directory, replaces them with what fn makes of
+// them, and saves them, all under a lock on the settings file: two asq processes changing
+// them at once — one keeping every session, another keeping one — must not lose each
+// other's change between load and save. fn returning an error leaves them as they were.
+func Update(state string, fn func(Settings) (Settings, error)) (Settings, error) {
+	unlock, err := lockSettings(state)
+	if err != nil {
+		return Settings{}, err
+	}
+	defer unlock()
+	s, err := Load(state)
+	if err != nil {
+		return Settings{}, err
+	}
+	next, err := fn(s)
+	if err != nil {
+		return s, err
+	}
+	if err := Save(state, next); err != nil {
+		return s, err
+	}
+	return next, nil
 }
 
 // Save writes the settings into a state directory, for its owner alone, whole or not at
@@ -71,6 +102,9 @@ func Save(state string, s Settings) error {
 		return err
 	}
 	_, werr := tmp.Write(append(raw, '\n'))
+	if werr == nil {
+		werr = tmp.Sync() // on disk before it is put in place, as in Copy (see copyFile)
+	}
 	cerr := tmp.Close()
 	if err := errors.Join(werr, cerr, os.Chmod(tmp.Name(), 0o600)); err != nil {
 		os.Remove(tmp.Name())
@@ -80,7 +114,7 @@ func Save(state string, s Settings) error {
 		os.Remove(tmp.Name())
 		return err
 	}
-	return nil
+	return syncDir(state)
 }
 
 // Folder is where the copies are: the folder named, or kept in the state directory.

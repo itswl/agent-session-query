@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -52,14 +54,41 @@ var Pause = time.Sleep
 
 // ReadDB opens a database read-only and runs read on it, again after each pause while
 // the read keeps meeting a journal that looks hot. read must be safe to repeat.
+//
+// A database in WAL mode whose -shm is missing or held by a writer on another machine
+// cannot be opened read-only at all ("unable to open database file"): SQLite needs the
+// shared-memory index to read the log, and read-only it cannot rebuild it. Then, and
+// only then, the database and its log are copied to a scratch directory and read there —
+// a copy can be opened for writing, recover its log, and be thrown away. The originals
+// are never written to either way.
 func ReadDB(ctx context.Context, path string, read func(db *sql.DB) error) error {
 	db, err := sql.Open("sqlite", DSN(path))
 	if err != nil {
 		return err
 	}
-	defer db.Close()
 	db.SetMaxOpenConns(1)
-	err = read(db)
+	err = runReads(ctx, db, read)
+	db.Close()
+	if !cantOpen(err) || ctx.Err() != nil {
+		return err
+	}
+	copyPath, dir, cerr := copyDB(path)
+	if cerr != nil {
+		return err // the copy failed too: the first failure is the one that says why
+	}
+	defer os.RemoveAll(dir)
+	clone, err := sql.Open("sqlite", FileURI(copyPath)+"?_pragma=busy_timeout("+strconv.FormatInt(busyTimeout.Milliseconds(), 10)+")")
+	if err != nil {
+		return err
+	}
+	defer clone.Close()
+	clone.SetMaxOpenConns(1)
+	return runReads(ctx, clone, read)
+}
+
+// runReads runs read, again after each pause while it keeps meeting a hot journal.
+func runReads(ctx context.Context, db *sql.DB, read func(db *sql.DB) error) error {
+	err := read(db)
 	for _, pause := range retryPauses {
 		if !hotJournal(err) || ctx.Err() != nil {
 			break
@@ -68,6 +97,50 @@ func ReadDB(ctx context.Context, path string, read func(db *sql.DB) error) error
 		err = read(db)
 	}
 	return err
+}
+
+// cantOpen reports whether err is SQLite refusing to open the database file at all.
+func cantOpen(err error) bool {
+	var se *sqlite.Error
+	if errors.As(err, &se) && se.Code() == sqlite3.SQLITE_CANTOPEN {
+		return true
+	}
+	return err != nil && strings.Contains(err.Error(), "unable to open database file")
+}
+
+// copyDB copies a database and the files SQLite keeps beside it (its write-ahead log,
+// the log's index where there is one, and a hot journal) into a scratch directory, and
+// names the copy and the directory to remove when done.
+func copyDB(path string) (string, string, error) {
+	dir, err := os.MkdirTemp("", "asq-db-*")
+	if err != nil {
+		return "", "", err
+	}
+	copy := filepath.Join(dir, filepath.Base(path))
+	for _, src := range []string{path, path + "-wal", path + "-shm", path + "-journal"} {
+		in, err := os.Open(src)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) && src != path {
+				continue
+			}
+			os.RemoveAll(dir)
+			return "", "", err
+		}
+		out, cerr := os.Create(copy + strings.TrimPrefix(src, path))
+		if cerr != nil {
+			in.Close()
+			os.RemoveAll(dir)
+			return "", "", cerr
+		}
+		_, cerr = io.Copy(out, in)
+		in.Close()
+		out.Close()
+		if cerr != nil {
+			os.RemoveAll(dir)
+			return "", "", cerr
+		}
+	}
+	return copy, dir, nil
 }
 
 func hotJournal(err error) bool {

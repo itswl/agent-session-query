@@ -7,12 +7,23 @@ import * as f from './format.js';
 const SVG = 'http://www.w3.org/2000/svg';
 const FORBIDDEN = new Set(['style', 'innerHTML', 'outerHTML', 'srcdoc']);
 
+// href/src/action/formaction carry a URL: a caller bug or future caller passing
+// transcript text here must not become a javascript: URL. Relative references
+// (this site's own pages and API paths) and http(s)/mailto are the whole surface.
+const URL_PROPS = new Set(['href', 'src', 'action', 'formaction']);
+const URL_OK = /^(https?|mailto):/i;
+function urlOK(v) {
+  const s = String(v).replace(/^[\s\u0000-\u0020]+/, '');
+  return !/^[a-z][a-z0-9+.-]*:/i.test(s) || URL_OK.test(s);
+}
+
 export function h(tag, props, ...children) {
   const el = document.createElement(tag);
   if (props) {
     for (const [k, v] of Object.entries(props)) {
       if (v == null || v === false) continue;
       if (FORBIDDEN.has(k)) throw new Error(`h: ${k} is not set this way`);
+      if (URL_PROPS.has(k) && !urlOK(v)) continue;
       if (k === 'class') el.className = Array.isArray(v) ? v.filter(Boolean).join(' ') : v;
       else if (k === 'dataset') for (const [dk, dv] of Object.entries(v)) { if (dv != null) el.dataset[dk] = dv; }
       else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);

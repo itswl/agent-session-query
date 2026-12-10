@@ -524,3 +524,38 @@ func TestUnreadKeepsNoLongKind(t *testing.T) {
 		t.Errorf("%d raw kinds kept", len(w.kinds))
 	}
 }
+
+// A call id made twice in one turn closes the first call — done, in error, unanswered —
+// rather than orphaning it unsettled when the id is overwritten.
+func TestRepeatedCallIDClosesFirstCall(t *testing.T) {
+	var turns []*model.Turn
+	w := New(SinkFunc(func(turn *model.Turn) error { turns = append(turns, turn); return nil }))
+	w.Add(Message{Role: User, At: time.Unix(1000, 0), Blocks: []Block{TextOf("ask")}})
+	w.Add(Message{Role: Assistant, At: time.Unix(1001, 0), Blocks: []Block{
+		CallOf("c1", "bash", map[string]any{"command": "one"}),
+		CallOf("c1", "bash", map[string]any{"command": "two"}),
+	}})
+	w.Add(Message{Role: Assistant, At: time.Unix(1002, 0), Blocks: []Block{
+		ResultOf("c1", "bash", "second", Outcome{Status: model.StatusOK}),
+	}})
+	if _, err := w.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	var tools []*model.Tool
+	for _, turn := range turns {
+		for _, item := range turn.Items {
+			if item.Tool != nil {
+				tools = append(tools, item.Tool)
+			}
+		}
+	}
+	if len(tools) != 2 {
+		t.Fatalf("tools = %d, want the two calls", len(tools))
+	}
+	if !tools[0].Done || tools[0].Status != model.StatusError {
+		t.Errorf("first call = %+v, want done in error, closed by the repeat", tools[0])
+	}
+	if !tools[1].Done || tools[1].Status != model.StatusOK || tools[1].Output != "second" {
+		t.Errorf("second call = %+v, want done ok with its result", tools[1])
+	}
+}

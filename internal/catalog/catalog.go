@@ -167,9 +167,10 @@ func (c Config) validate() error {
 	return nil
 }
 
-// keeps reports whether a CLI's sessions can be kept: its adapter says which files make
-// one up.
-func keeps(spec sources.Spec) bool { return spec.Open != nil && isKeeper(spec.Open("")) }
+// keeps reports whether a CLI's sessions can be kept: the spec says so (Spec.Keeps),
+// rather than by building the adapter at "" — an adapter opened at no store can probe
+// the filesystem there (Hermes looks for profiles under the working directory).
+func keeps(spec sources.Spec) bool { return spec.Keeps }
 
 func isKeeper(src sources.Source) bool {
 	_, ok := src.(sources.Keeper)

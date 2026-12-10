@@ -19,7 +19,10 @@ package server
 // header for programs, a cookie for the page. A browser cannot keep a secret that script
 // can read, so the page trades the token once (POST /api/login) for a cookie script
 // never sees: HttpOnly, SameSite=Strict, good for 180 days. The cookie is an expiry and
-// its HMAC, and nothing about it is kept on this side, so nobody can mint or extend one.
+// its HMAC and the revocation epoch it was issued under, and nothing about it is kept
+// on this side, so nobody can mint or extend one. A logout that presents a sign-in
+// cookie bumps that epoch (see epochFile), and every cookie issued before — in every
+// browser — stops working.
 // The key it is signed with is made from the token and from a secret only this server
 // holds: changing the token retires every cookie, and a forged cookie is refused
 // whatever token its forger had in mind (see signKey).
@@ -80,6 +83,11 @@ const (
 	knownFile  = "known.json"
 	// knownRetry is how long after a failed write of the callers known the next is tried.
 	knownRetry = time.Minute
+	// epochFile keeps the cookie revocation epoch (see Server.epoch) beside the secret
+	// and the callers known, under the same rules. Servers sharing a state directory
+	// each hold the epoch in memory: one's bump is seen by another only after it
+	// restarts. One server per state directory is the arrangement this assumes.
+	epochFile = "session.epoch"
 
 	secretFile = "session.key"
 	secretSize = 32
@@ -303,28 +311,85 @@ func (s *Server) keepKnown() {
 	s.keepFailed = time.Time{}
 }
 
-// sign builds a cookie value: the expiry in Unix seconds, a dot, and its HMAC.
-func sign(key []byte, expires time.Time) string {
+// sign builds a cookie value: the expiry in Unix seconds, a dot, the revocation epoch
+// it was issued under, a dot, and its HMAC over the two numbers before it.
+func sign(key []byte, expires time.Time, epoch uint64) string {
 	exp := strconv.FormatInt(expires.Unix(), 10)
+	body := exp + "." + strconv.FormatUint(epoch, 10)
 	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte(exp))
-	return exp + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	mac.Write([]byte(body))
+	return body + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// signed reports whether a cookie value is one sign made and has not expired.
-func signed(key []byte, value string, now time.Time) bool {
-	exp, sig, ok := strings.Cut(value, ".")
-	if !ok {
+// signed reports whether a cookie value is one sign made, has not expired, and was
+// issued under the epoch now current: a logout's bump (see bumpEpoch) retires it.
+func signed(key []byte, value string, now time.Time, epoch uint64) bool {
+	fields := strings.Split(value, ".")
+	if len(fields) != 3 {
 		return false
 	}
+	exp, issued, sig := fields[0], fields[1], fields[2]
 	expires, err := strconv.ParseInt(exp, 10, 64)
 	if err != nil || now.After(time.Unix(expires, 0)) {
 		return false
 	}
+	at, err := strconv.ParseUint(issued, 10, 64)
+	if err != nil || at != epoch {
+		return false
+	}
 	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte(exp))
+	mac.Write([]byte(exp + "." + issued))
 	want := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	return hmac.Equal([]byte(want), []byte(sig))
+}
+
+// loadEpoch reads the revocation epoch kept in the state directory, 0 when there is
+// none to read: a file this user does not own alone is ignored, as the callers known
+// are (see loadKnown).
+func (s *Server) loadEpoch() uint64 {
+	path := filepath.Join(s.opts.State, epochFile)
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	if owned, known := ownedHere(info); known && (!owned || info.Mode().Perm()&0o077 != 0) {
+		s.logf("the sign-in epoch was not read: %s is not this user's alone (mode %v)", path, info.Mode().Perm())
+		return 0
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// bumpEpoch retires every cookie issued so far, in this process at once and — when the
+// state directory keeps the secret, and so the epoch beside it — after a restart too.
+// Without a state directory the secret itself changes at restart, which retires them
+// anyway. A failed write is logged; the bump in memory still stands here.
+func (s *Server) bumpEpoch() {
+	s.epochMu.Lock()
+	defer s.epochMu.Unlock()
+	n := s.epoch.Add(1)
+	if !s.keepsKnown {
+		return
+	}
+	path := filepath.Join(s.opts.State, epochFile)
+	tmp, err := os.CreateTemp(s.opts.State, epochFile+".*")
+	if err != nil {
+		s.logf("cookies were retired here, but the epoch could not be kept in %s: %v", path, err)
+		return
+	}
+	_, werr := tmp.WriteString(strconv.FormatUint(n, 10) + "\n")
+	cerr := tmp.Close()
+	if werr != nil || cerr != nil || os.Chmod(tmp.Name(), 0o600) != nil || os.Rename(tmp.Name(), path) != nil {
+		os.Remove(tmp.Name())
+		s.logf("cookies were retired here, but the epoch could not be kept in %s", path)
+	}
 }
 
 // An allowance is what a caller may get wrong in a window. Who "a caller" is decides
@@ -532,9 +597,11 @@ func (s *Server) relayed(r *http.Request) bool {
 // key is the name the log gives the caller (see door).
 //
 // What a forwarding header says is believed only when it is the header
-// Options.ProxyHeader names, on a connection from this machine or a private network —
-// where a proxy of the owner's connects from — and only the last address in it, the one
-// the nearest proxy wrote.
+// Options.ProxyHeader names, on a connection from this machine (loopback, or
+// link-local — where a proxy of the owner's connects from; a private address is a
+// network of strangers' devices as readily as the owner's, and believing it would let
+// any of them spend a fresh allowance per invented caller) — and only the last
+// address in it, the one the nearest proxy wrote.
 func (s *Server) caller(r *http.Request) allowance {
 	peer, ok := addrOf(r.RemoteAddr)
 	if !ok {
@@ -552,7 +619,7 @@ func (s *Server) caller(r *http.Request) allowance {
 		}
 		return allowance{key: network(peer), kind: "direct"}
 	}
-	if header != "" && (local || peer.IsPrivate() || peer.IsLinkLocalUnicast()) {
+	if header != "" && (local || peer.IsLinkLocalUnicast()) {
 		if said, ok := lastAddr(r.Header.Values(header)); ok {
 			via := network(peer)
 			if local {
@@ -619,6 +686,26 @@ const (
 	throttled
 )
 
+// cookieOK reports whether this request presents a sign-in cookie this server issued
+// under the current epoch, from its own origin. A cookie offered with an Origin that
+// is not this server's own is ignored — the caller must then prove itself with the
+// token header — so that a page on a listed origin, or a request a browser was made
+// to send cross-site, cannot ride on the page's sign-in (see guard, which refuses
+// unlisted origins before this point; a listed one is let through to be answered,
+// not to be authenticated by cookie).
+func (s *Server) cookieOK(r *http.Request) bool { return s.cookieOKAt(r, time.Now()) }
+
+func (s *Server) cookieOKAt(r *http.Request, now time.Time) bool {
+	if s.opts.Token == "" {
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" && !sameOrigin(r, origin) {
+		return false
+	}
+	c, err := r.Cookie(cookieName)
+	return err == nil && signed(s.key, c.Value, now, s.epoch.Load())
+}
+
 // authorize decides whether a request may read the record; when it is refused for
 // guessing, for how long and whose allowance ran out.
 func (s *Server) authorize(r *http.Request) (verdict, time.Duration, string) {
@@ -626,7 +713,7 @@ func (s *Server) authorize(r *http.Request) (verdict, time.Duration, string) {
 		return allowed, 0, "" // loopback only; the guards in front already ran
 	}
 	now := time.Now()
-	if c, err := r.Cookie(cookieName); err == nil && signed(s.key, c.Value, now) {
+	if s.cookieOKAt(r, now) {
 		return allowed, 0, ""
 	}
 	given, ok := bearer(r)
@@ -795,29 +882,45 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	s.door.note(now, signedIn, caller.key, "")
 	expires := now.Add(cookieLifetime)
 	http.SetCookie(w, &http.Cookie{
-		Name: cookieName, Value: sign(s.key, expires), Path: "/",
-		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: isHTTPS(r),
+		Name: cookieName, Value: sign(s.key, expires, s.epoch.Load()), Path: "/",
+		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: s.isHTTPS(r),
 		Expires: expires.UTC(), MaxAge: int(cookieLifetime / time.Second),
 	})
 	writeJSON(w, r, http.StatusOK, map[string]any{"ok": true, "expires": expires.UTC()})
 }
 
-// handleLogout drops the cookie. There is no session on this side to end — the cookie
-// certifies itself — and script cannot clear an HttpOnly cookie on its own.
+// handleLogout drops the cookie, and — when the request presented a sign-in cookie —
+// bumps the revocation epoch, retiring every cookie issued before it in every
+// browser (see bumpEpoch). Without a cookie there is nothing to retire, and an
+// unauthenticated caller cannot bump the epoch out from under everyone signed in.
+// Script cannot clear an HttpOnly cookie on its own, hence the endpoint.
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if s.cookieOK(r) {
+		s.bumpEpoch()
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name: cookieName, Value: "", Path: "/",
-		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: isHTTPS(r),
+		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: s.isHTTPS(r),
 		Expires: time.Unix(0, 0).UTC(), MaxAge: -1,
 	})
 	writeJSON(w, r, http.StatusOK, map[string]any{"ok": true})
 }
 
 // isHTTPS reports whether the browser reached this server over TLS, here or at a proxy
-// in front. Only the cookie's Secure attribute hangs on the answer: a proxy that lies
-// about it can make a browser refuse the cookie, and nothing more.
-func isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+// in front. Only the cookie's Secure attribute hangs on the answer. A forwarded proto
+// is believed only from a proxy this server was told to believe (Options.ProxyHeader
+// set) connecting from this machine or link-locally (see caller): a direct caller's
+// say-so is not a proxy's, and believing it would let any caller dictate the cookies
+// a browser will keep.
+func (s *Server) isHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if s.opts.ProxyHeader == "" || !strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		return false
+	}
+	peer, ok := addrOf(r.RemoteAddr)
+	return ok && (peer.IsLoopback() || peer.IsLinkLocalUnicast())
 }
 
 func tooMany(w http.ResponseWriter, r *http.Request, wait time.Duration, whose string) {

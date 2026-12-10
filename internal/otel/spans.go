@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -88,6 +89,54 @@ func itemSpan(s *index.Session, seq int) string {
 // secrets masked, control sequences gone, and held to a size.
 func body(text string) string {
 	out, _ := txt.Preview(txt.Redact(txt.StripControls(text)), maxBody)
+	return out
+}
+
+// sensitiveKey names a JSON key whose value must not leave the machine even at
+// LevelAll: a credential under any of the usual spellings. Structured redaction, on
+// top of txt's shape-based one (body): a password in prose is not detectable, but
+// {"password": "…"} is.
+var sensitiveKey = regexp.MustCompile(`(?i)password|secret|token|api[_-]?key|authorization`)
+
+func redactValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		for k := range t {
+			if sensitiveKey.MatchString(k) {
+				t[k] = "[redacted]"
+			} else {
+				t[k] = redactValue(t[k])
+			}
+		}
+		return t
+	case []any:
+		for i := range t {
+			t[i] = redactValue(t[i])
+		}
+		return t
+	}
+	return v
+}
+
+// redactToolInput is a tool's JSON input with credential-valued keys redacted, as
+// text for body() to size and shape-redact. Input that is not JSON passes through.
+func redactToolInput(raw string) string {
+	var v any
+	if json.Unmarshal([]byte(raw), &v) != nil {
+		return raw
+	}
+	return jsonText(redactValue(v))
+}
+
+// cleanFiles is a tool's file list with each path cleaned and capped like other text
+// leaving the machine, rather than whole.
+func cleanFiles(files []string) []string {
+	var out []string
+	for _, f := range files {
+		if c := body(f); c != "" {
+			out = append(out, c)
+		}
+	}
 	return out
 }
 
@@ -405,8 +454,8 @@ func spansOf(s *index.Session, t *model.Turn, p place, level Level) []Span {
 			if level >= LevelAll {
 				sp.Attrs = append(sp.Attrs,
 					Attr{"asq.tool.command", body(tool.Command)},
-					Attr{"asq.tool.files", tool.Files},
-					Attr{"langfuse.observation.input", body(string(tool.Input))},
+					Attr{"asq.tool.files", cleanFiles(tool.Files)},
+					Attr{"langfuse.observation.input", body(redactToolInput(string(tool.Input)))},
 					Attr{"langfuse.observation.output", body(tool.Output)})
 			}
 			spans = append(spans, sp)
@@ -484,7 +533,7 @@ func produced(t *model.Turn, items []int) string {
 		case model.ToolUse:
 			if it.Tool != nil {
 				calls = append(calls, map[string]any{"id": it.Tool.CallID, "type": "function",
-					"function": map[string]any{"name": it.Tool.Name, "arguments": body(string(it.Tool.Input))}})
+					"function": map[string]any{"name": it.Tool.Name, "arguments": body(redactToolInput(string(it.Tool.Input)))}})
 			}
 		}
 	}

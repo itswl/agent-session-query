@@ -21,7 +21,9 @@ type TurnStamp struct {
 
 // TurnStamps lists the turns of the sessions a filter selects that were asked within w
 // and whose last row was written before quiet, oldest first. A turn still being written
-// is left for a later pass: sent now it would be sent again in a minute.
+// is left for a later pass: sent now it would be sent again in a minute. The list is
+// every turn the window and quiet select — its size is the caller's to bound with them,
+// as the exporter does; a streaming form would change this signature and its callers.
 func (ix *Index) TurnStamps(ctx context.Context, f Filter, w Window, quiet time.Time) ([]TurnStamp, error) {
 	where, args := ix.widen(ctx, reportFilter(f), !w.Since.IsZero()).where()
 	when, whenArgs := w.where("t.started_at")

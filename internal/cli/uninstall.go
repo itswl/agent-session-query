@@ -18,7 +18,6 @@ import (
 	"github.com/itswl/agent-session-query/internal/index"
 	"github.com/itswl/agent-session-query/internal/keep"
 	"github.com/itswl/agent-session-query/internal/service"
-	"github.com/itswl/agent-session-query/internal/sources"
 )
 
 // cmdUninstall takes asq off the machine: what it wrote and only what it wrote — the index,
@@ -330,7 +329,7 @@ func removeCopies(goos, folder string) string {
 func keptIn(folder string) []string {
 	var dirs []string
 	for _, spec := range catalog.All {
-		if _, ok := spec.Open("").(sources.Keeper); !ok {
+		if !spec.Keeps {
 			continue
 		}
 		if dir := filepath.Join(folder, spec.Name); exists(dir) {

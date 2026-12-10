@@ -85,7 +85,12 @@ type Server struct {
 	opts Options
 	mcp  *mcp.Server
 
-	key      []byte
+	key []byte
+	// epoch is the cookie revocation epoch (see auth.go): bumping it on logout retires
+	// every cookie issued before, in this process at once and, when the state directory
+	// keeps it, after a restart too.
+	epoch    atomic.Uint64
+	epochMu  sync.Mutex // serialises bumping and persisting the epoch
 	attempts limiter
 	// keepsKnown says the state directory keeps the callers known (see keepKnown)
 	keepsKnown bool
@@ -162,6 +167,7 @@ func New(a *app.App, opts Options) (*Server, error) {
 		s.key = signKey(secret, opts.Token)
 		if s.keepsKnown = kept; kept {
 			s.loadKnown(time.Now())
+			s.epoch.Store(s.loadEpoch())
 		}
 	}
 	if opts.Page != nil {
@@ -206,26 +212,7 @@ func readPage(page fs.FS) (map[string]asset, string, error) {
 		if err != nil {
 			return err
 		}
-		ctype := mime.TypeByExtension(path.Ext(name))
-		switch path.Ext(name) {
-		case ".js", ".mjs":
-			ctype = "text/javascript; charset=utf-8"
-		case ".css":
-			ctype = "text/css; charset=utf-8"
-		case ".html":
-			ctype = "text/html; charset=utf-8"
-		case ".svg":
-			ctype = "image/svg+xml"
-		case ".webmanifest":
-			ctype = "application/manifest+json"
-		case ".woff2":
-			ctype = "font/woff2"
-		}
-		if ctype == "" {
-			ctype = "application/octet-stream"
-		}
-		sum := sha256.Sum256(body)
-		assets["/"+name] = asset{body: body, ctype: ctype, etag: `"` + hex.EncodeToString(sum[:8]) + `"`}
+		assets["/"+name] = makeAsset(name, body)
 		return nil
 	})
 	if err != nil {
@@ -239,6 +226,99 @@ func readPage(page fs.FS) (map[string]asset, string, error) {
 		assets["/index.html"] = idx
 	}
 	return assets, tag, nil
+}
+
+// makeAsset makes the served form of one file: its type as browsers take it, and the
+// ETag its bytes decide.
+func makeAsset(name string, body []byte) asset {
+	ctype := mime.TypeByExtension(path.Ext(name))
+	switch path.Ext(name) {
+	case ".js", ".mjs":
+		ctype = "text/javascript; charset=utf-8"
+	case ".css":
+		ctype = "text/css; charset=utf-8"
+	case ".html":
+		ctype = "text/html; charset=utf-8"
+	case ".svg":
+		ctype = "image/svg+xml"
+	case ".webmanifest":
+		ctype = "application/manifest+json"
+	case ".woff2":
+		ctype = "font/woff2"
+	}
+	if ctype == "" {
+		ctype = "application/octet-stream"
+	}
+	sum := sha256.Sum256(body)
+	return asset{body: body, ctype: ctype, etag: `"` + hex.EncodeToString(sum[:8]) + `"`}
+}
+
+// liveExts are the only file kinds a live page directory (--page-dir, a directory a
+// person is working in, not the page this build carries) may serve: the page's own
+// kinds, and nothing else. A working directory holds things that are not the page — a
+// .env, a notes file, the directory a tool left behind — and read afresh on every
+// request it must not become a way to read them. Dotfiles and dot-directories are
+// refused whatever their kind (see liveFileAllowed).
+var liveExts = map[string]bool{
+	".html": true, ".js": true, ".mjs": true, ".css": true,
+	".woff": true, ".woff2": true,
+	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".svg": true, ".webp": true, ".ico": true,
+	".webmanifest": true,
+}
+
+// liveFileAllowed reports whether a live-read of name may serve it: no segment begins
+// with a dot, and its kind is one of the page's (see liveExts).
+func liveFileAllowed(name string) bool {
+	for _, seg := range strings.Split(strings.TrimPrefix(name, "/"), "/") {
+		if seg == "" || strings.HasPrefix(seg, ".") {
+			return false
+		}
+	}
+	return liveExts[path.Ext(name)]
+}
+
+// liveAsset reads the one file a live request asked for, afresh — and only that file:
+// a browser asks for a dozen modules at once, and reading the whole directory for each
+// of them would let one request's cost be multiplied by all the others'. The second
+// result is false when there is no such servable file (the caller then answers as it
+// does for a file the page does not carry). An extensionless path that is not under a
+// tag is the page itself, as in handlePage.
+func (s *Server) liveAsset(name string, tagged bool) (asset, bool, error) {
+	read := func(target string) (asset, bool, error) {
+		if !liveFileAllowed(target) {
+			return asset{}, false, nil
+		}
+		body, err := fs.ReadFile(s.opts.Page, strings.TrimPrefix(target, "/"))
+		if errors.Is(err, fs.ErrNotExist) {
+			return asset{}, false, nil
+		}
+		if err != nil {
+			return asset{}, false, err
+		}
+		return makeAsset(target, body), true, nil
+	}
+	if path.Ext(name) != "" {
+		return read(name)
+	}
+	if tagged {
+		return asset{}, false, nil
+	}
+	a, ok, err := read("/index.html")
+	if !ok || err != nil {
+		return a, ok, err
+	}
+	// The index points at its files under their tag (see versioned): the set of names
+	// is the one read at start, which is enough to rewrite the references it carries;
+	// each file itself is read afresh when asked for.
+	assets := make(map[string]asset, len(s.assets)+1)
+	for k, v := range s.assets {
+		assets[k] = v
+	}
+	assets["/index.html"] = a
+	a.body = versioned(a.body, s.pageTag, assets)
+	sum := sha256.Sum256(a.body)
+	a.etag = `"` + hex.EncodeToString(sum[:8]) + `"`
+	return a, true, nil
 }
 
 // pageTag names a set of the page's files: it changes when any of them does.
@@ -330,6 +410,17 @@ func (s *Server) private(h http.HandlerFunc) http.Handler {
 			return
 		}
 		s.asked.Store(time.Now().UnixNano())
+		// A mutation authenticated by cookie must arrive as JSON (see cookieOK):
+		// a form or a simple request from another site cannot thereby be made to
+		// change anything — the Origin check in authorize is the first lock, this
+		// the second. Bearer callers are programs and are not held to it.
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions && s.cookieOK(r) {
+			media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if err != nil || !strings.EqualFold(media, "application/json") {
+				writeError(w, r, http.StatusUnsupportedMediaType, "a change made with the sign-in cookie must be sent as application/json")
+				return
+			}
+		}
 		h(w, r)
 	})
 }
@@ -342,6 +433,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	// Every reply starts confined: nothing it carries may load or run anything. The
+	// handlers that serve a page of their own — the page, a picture, an export — set
+	// their own policy over this one (see pageCSP).
+	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
 	if why := s.guard(r); why != "" {
 		writeError(w, r, http.StatusForbidden, why)
 		return
@@ -406,16 +502,7 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	assets, tag := s.assets, s.pageTag
-	if s.opts.Live {
-		// Each request reads the directory for itself: a browser asks for a dozen modules
-		// at once, and none of them may see another's half-read set
-		var err error
-		if assets, tag, err = readPage(s.opts.Page); err != nil {
-			writeError(w, r, http.StatusInternalServerError, "the page could not be read: "+err.Error())
-			return
-		}
-	}
-	if len(assets) == 0 {
+	if !s.opts.Live && len(assets) == 0 {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		io.WriteString(w, "asq "+app.Version+" — the API is under /api (see /api/health); this build carries no page.\n")
 		return
@@ -434,8 +521,27 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 			cache = "public, max-age=31536000, immutable"
 		}
 	}
-	a, ok := assets[name]
-	if !ok {
+	var a asset
+	if s.opts.Live {
+		// Each request reads the one file it asked for, afresh (see liveAsset):
+		// a browser asks for a dozen modules at once, and none of them may see
+		// another's half-read set — nor make the others re-read the directory.
+		// Only the page's own kinds are served from a working directory, and no
+		// dotfile or dot-directory ever is (see liveFileAllowed).
+		live, ok, err := s.liveAsset(name, tagged)
+		if err != nil {
+			s.logf("%s %s: the live page could not be read: %v", r.Method, r.URL.Path, err)
+			writeError(w, r, http.StatusInternalServerError, "the page could not be read")
+			return
+		}
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		a = live
+	} else if got, ok := assets[name]; ok {
+		a = got
+	} else {
 		// Any path that is not a file is the page, which reads the address itself: a
 		// session's link opens that session
 		if tagged || path.Ext(name) != "" {
@@ -459,9 +565,34 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 // Addr is the address the server listens on.
 func (s *Server) Addr() string { return net.JoinHostPort(s.opts.Host, strconv.Itoa(s.opts.Port)) }
 
+// startupWarnings are the ways this configuration is weaker than it looks, said out
+// loud at start rather than discovered. asq itself speaks plain HTTP: a token sent to
+// it over a network address arrives as the token was sent, readable by anyone on the
+// way — only putting a TLS-terminating proxy in front (declared with ProxyHeader, so
+// its callers can be told apart) makes it otherwise. And a token under 32 characters
+// asks to be guessed at a pace a dictionary allows; 16 is the floor New refuses below,
+// not a recommendation. Reasons to warn, never to refuse: an existing short token
+// keeps working, loudly.
+func (s *Server) startupWarnings() []string {
+	var warnings []string
+	if s.opts.Token == "" {
+		return warnings
+	}
+	if !IsLoopback(s.opts.Host) && s.opts.ProxyHeader == "" {
+		warnings = append(warnings, "this server listens on "+s.opts.Host+" with a token, over plain HTTP and with no proxy declared: the token — and every session — crosses the network in cleartext. Put a TLS proxy in front and declare it (--proxy-header), or listen on loopback")
+	}
+	if len(s.opts.Token) < 32 {
+		warnings = append(warnings, fmt.Sprintf("the token is only %d characters: 32 or more are recommended, since it is the only thing between the network and every session (openssl rand -hex 32)", len(s.opts.Token)))
+	}
+	return warnings
+}
+
 // Run listens and serves until ctx ends, keeping the index in step with the stores
 // meanwhile. ready, when not nil, is told the address once the listener is up.
 func (s *Server) Run(ctx context.Context, ready func(addr string)) error {
+	for _, warning := range s.startupWarnings() {
+		s.logf("asq: WARNING: %s", warning)
+	}
 	ln, err := net.Listen("tcp", s.Addr())
 	if err != nil {
 		return err

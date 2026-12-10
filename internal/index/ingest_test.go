@@ -29,6 +29,9 @@ type growing struct {
 	marked   bool // it marks each turn, and takes a read up at the mark it is offered
 	// breaks makes a read taken up at a mark fail: "at once", or "after" its turns are read
 	breaks string
+	// failAfter, when set, makes this read fail torn after that many turns are read:
+	// only part of the transcript was read, and the rest never was
+	failAfter int
 }
 
 func (growing) Location() string { return "test" }
@@ -62,6 +65,9 @@ func (g growing) Read(_ context.Context, _ sources.Ref, w *transcript.Writer) er
 		w.Add(transcript.Message{Role: transcript.Assistant, At: at.Add(3 * time.Second), Response: "r" + id + "b", Model: "m",
 			Usage:  &model.Usage{Input: 10, Output: 5},
 			Blocks: []transcript.Block{transcript.TextOf("step " + id + " is done")}})
+		if g.failAfter > 0 && i == g.failAfter {
+			return errors.New("torn read")
+		}
 	}
 	if g.recorded > 0 {
 		w.S.Recorded = &model.Recorded{Usage: &model.Usage{Input: g.recorded, Output: 10 * int64(g.turns)}}

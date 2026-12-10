@@ -111,9 +111,11 @@ func TestResumeSaysWhereTheAgentIs(t *testing.T) {
 	}
 }
 
-// The agent is looked for as a shell would after its cd: from the session's directory,
-// relative entries of PATH included — a project's node_modules/.bin.
-func TestResumeFindsTheAgentFromTheSessionsDirectory(t *testing.T) {
+// The agent is looked up from where asq was launched, not from the session's
+// directory: a relative PATH entry resolved after the chdir would let the session's
+// cwd — named by a transcript — supply the program. One in the session dir's
+// node_modules/.bin is therefore not found.
+func TestResumeDoesNotFindTheAgentFromTheSessionsDirectory(t *testing.T) {
 	if dir := os.Getenv("ASQ_TEST_RESUME_LOCAL"); dir != "" {
 		err := resume(dir, []string{"agent-here"}, "")
 		fmt.Fprintln(os.Stderr, "not handed over:", err)
@@ -130,12 +132,13 @@ func TestResumeFindsTheAgentFromTheSessionsDirectory(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "agent-here"), []byte("#!/bin/sh\necho found > said\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestResumeFindsTheAgentFromTheSessionsDirectory$")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestResumeDoesNotFindTheAgentFromTheSessionsDirectory$")
 	cmd.Env = append(os.Environ(), "ASQ_TEST_RESUME_LOCAL="+dir, "PATH=node_modules/.bin:/usr/bin:/bin")
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "not handed over:") {
 		t.Fatalf("%v: %s", err, out)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "said")); strings.TrimSpace(string(b)) != "found" {
-		t.Errorf("the agent in the session's node_modules/.bin was not run: %q", b)
+	if _, err := os.Stat(filepath.Join(dir, "said")); !os.IsNotExist(err) {
+		t.Errorf("the session directory's agent was run: %v", err)
 	}
 }

@@ -207,7 +207,7 @@ func scan(ctx context.Context, db *sql.DB, path string, refs *[]sources.Ref, que
 		if parts.Int64 > 0 {
 			stamp += ".parts" + strconv.FormatInt(partLast.Int64, 36) + "." + strconv.FormatInt(parts.Int64, 36)
 		}
-		*refs = append(*refs, sources.Ref{Key: path + "#" + id.String, Stamp: stamp, ModTime: time.UnixMilli(at)})
+		*refs = append(*refs, sources.Ref{Key: path + "#" + id.String, Stamp: stamp, ModTime: kit.MillisTime(at)})
 	}
 	return rows.Err()
 }
@@ -338,7 +338,7 @@ func sessionOf(row map[string]any, sess *model.Session) {
 
 func millis(v any) time.Time {
 	if n := kit.Int(v); n > 0 {
-		return time.UnixMilli(n).UTC()
+		return kit.MillisTime(n) // a count past the last instant a time.Time holds is none
 	}
 	return time.Time{}
 }
@@ -494,9 +494,9 @@ func blocksOf(part map[string]any, unread func(kind string)) []transcript.Block 
 		// the state in 1.x (start, end) and on the part in 2.x (ran, completed)
 		// OpenCode calls a command that ran to its end completed, whatever it exited with;
 		// a non-zero exit is the command saying it failed, as it is for every other CLI.
-		if code, ok := kit.Num(kit.Map(state["metadata"])["exit"]); ok {
-			outcome.Exit = transcript.ExitOf(int(code))
-			if code != 0 && outcome.Status == model.StatusOK {
+		if exit, ok := kit.ExitCode(kit.Map(state["metadata"])["exit"]); ok {
+			outcome.Exit = exit
+			if *exit != 0 && outcome.Status == model.StatusOK {
 				outcome.Status = model.StatusError
 			}
 		}
@@ -595,161 +595,181 @@ func readV2(ctx context.Context, db *sql.DB, id string, sess *model.Session, msg
 	}
 	sessionOf(row, sess)
 	// A read that cannot see the parts must not answer as if there were none
-	beside, err := partsBeside(ctx, db, id)
+	beside, err := partsBeside(ctx, db, id, unread)
 	if err != nil {
 		return true, err
 	}
 
-	// A fork's rows are read each with whether it is a copy of a row counted elsewhere
-	query := `SELECT m.id, m.type, m.time_created, m.data, 0 FROM session_message m WHERE m.session_id = ? ORDER BY m.seq, m.rowid`
+	// A fork's rows are read each with whether it is a copy of a row counted elsewhere.
+	// Rows are fetched a batch at a time in seq order, rather than the whole session in
+	// one query; the turn state below carries across batches.
+	query := `SELECT m.id, m.type, m.time_created, m.data, 0 FROM session_message m WHERE m.session_id = ? ORDER BY m.seq, m.rowid LIMIT ? OFFSET ?`
 	if kit.Str(row["fork_session_id"]) != "" {
 		query = `SELECT m.id, m.type, m.time_created, m.data, ` + copied + `
-FROM session_message m JOIN session_v2 s ON s.id = m.session_id WHERE m.session_id = ? ORDER BY m.seq, m.rowid`
+FROM session_message m JOIN session_v2 s ON s.id = m.session_id WHERE m.session_id = ? ORDER BY m.seq, m.rowid LIMIT ? OFFSET ?`
 	}
-	rows, err := db.QueryContext(ctx, query, id)
-	if err != nil {
-		return true, err
-	}
-	defer rows.Close()
+	const batch = 512
 	stopped := false // the turn in flight was already marked interrupted
 	failed := false  // and has an error of a response already, which says what went wrong
-	for rows.Next() {
-		var mid, kind, raw string
-		var created sql.NullInt64
-		var inherited bool
-		if err := rows.Scan(&mid, &kind, &created, &raw, &inherited); err != nil {
+	for offset := 0; ; offset += batch {
+		rows, err := db.QueryContext(ctx, query, id, batch, offset)
+		if err != nil {
 			return true, err
 		}
-		var data map[string]any
-		if json.Unmarshal([]byte(raw), &data) != nil {
-			continue // one unparsable row must not hide the rest of the session
-		}
-		at := millis(created.Int64)
-		if at.IsZero() {
-			at = millis(kit.Map(data["time"])["created"])
-		}
-		add := func(role transcript.Role, blocks ...transcript.Block) {
-			if len(blocks) > 0 {
-				*msgs = append(*msgs, transcript.Message{ID: mid, Role: role, At: at, Inherited: inherited, Blocks: blocks})
+		n := 0
+		for rows.Next() {
+			n++
+			var mid, kind, raw sql.NullString
+			var created sql.NullInt64
+			var inherited bool
+			if err := rows.Scan(&mid, &kind, &created, &raw, &inherited); err != nil {
+				rows.Close()
+				return true, err
 			}
-		}
-		event := func(kind, text string) { add(transcript.System, transcript.EventOf(kind, text)) }
+			if !mid.Valid || !kind.Valid || !raw.Valid {
+				unread(unknown("row", kind.String)) // a row with a NULL in it says nothing readable
+				continue
+			}
+			var data map[string]any
+			if json.Unmarshal([]byte(raw.String), &data) != nil {
+				unread(unknown("row", kind.String)) // one unparsable row must not hide the rest of the session, and is said so
+				continue
+			}
+			at := millis(created.Int64)
+			if at.IsZero() {
+				at = millis(kit.Map(data["time"])["created"])
+			}
+			add := func(role transcript.Role, blocks ...transcript.Block) {
+				if len(blocks) > 0 {
+					*msgs = append(*msgs, transcript.Message{ID: mid.String, Role: role, At: at, Inherited: inherited, Blocks: blocks})
+				}
+			}
+			event := func(kind, text string) { add(transcript.System, transcript.EventOf(kind, text)) }
 
-		switch kind {
-		case "user":
-			stopped, failed = false, false
-			text := kit.Str(data["text"])
-			if text == "" {
-				text = kit.ContentText(data["content"])
-			}
-			if text != "" {
-				add(transcript.User, transcript.TextOf(text))
-			}
-		case "assistant":
-			parts := kit.List(data["content"])
-			// Since 2.4 the parts are rows beside a row that carries none: a response is
-			// read the way it was written, whichever of the two it was
-			if own := beside[mid]; len(own) > 0 {
-				parts = own
-			}
-			var blocks []transcript.Block
-			for _, p := range parts {
-				blocks = append(blocks, blocksOf(kit.Map(p), unread)...)
-			}
-			if text, ok := data["content"].(string); ok && text != "" {
-				blocks = append(blocks, transcript.TextOf(text))
-			}
-			m := transcript.Message{ID: mid, Role: transcript.Assistant, At: at, Inherited: inherited, Blocks: blocks}
-			assistant(&m, data, parts)
-			// A response that ended in an error says which: the user stopping it, or the
-			// provider refusing it
-			if e := kit.Map(data["error"]); len(e) > 0 {
-				if kit.Str(e["type"]) == "aborted" {
-					m.Blocks = append(m.Blocks, transcript.EventOf(model.EventInterrupted, errorText(e)))
-					stopped = true
-				} else {
-					m.Blocks = append(m.Blocks, transcript.EventOf("error", errorText(e)))
-					failed = true
+			switch kind.String {
+			case "user":
+				stopped, failed = false, false
+				text := kit.Str(data["text"])
+				if text == "" {
+					text = kit.ContentText(data["content"])
 				}
-			}
-			*msgs = append(*msgs, m)
-		case "system", "synthetic", "skill":
-			// Text OpenCode put before the model itself: updated instructions, a background
-			// command reporting in, the instructions of a skill once it was activated
-			text := strings.TrimSpace(kit.Str(data["text"]))
-			if desc := strings.TrimSpace(kit.Str(data["description"])); desc != "" && !strings.HasPrefix(text, desc) {
-				text = strings.TrimSpace(desc + "\n\n" + text)
-			}
-			if text != "" {
-				add(transcript.System, transcript.TextOf(text))
-			}
-		case "shell":
-			// A command the person ran themselves, with a !, beside the conversation
-			outcome := transcript.Outcome{}
-			if code, ok := kit.Num(data["exit"]); ok {
-				outcome.Exit = transcript.ExitOf(int(code))
-				outcome.Status = transcript.StatusOf(code != 0)
-			}
-			tm := kit.Map(data["time"])
-			if start, end := kit.Int(tm["created"]), kit.Int(tm["completed"]); start > 0 && end >= start {
-				outcome.DurMs = model.DurMs(end - start)
-			}
-			out := kit.Str(kit.Map(data["output"])["output"])
-			if out == "" {
-				out = kit.Str(data["output"])
-			}
-			add(transcript.System, transcript.CallOf(mid, "shell", map[string]any{"command": kit.Str(data["command"])}),
-				transcript.ResultOf(mid, "shell", out, outcome))
-		case "compaction":
-			// Where the context the model goes on from was rewritten, with the summary it
-			// went on from; a failed one has no summary, and its error says what happened.
-			// The messages before it stay in the table, so this adds the boundary, not a
-			// second copy.
-			text := strings.TrimSpace(kit.Str(data["summary"]))
-			if text == "" {
-				text = errorText(data["error"])
-			}
-			if text == "" {
-				text = "Context compacted"
-			}
-			event(model.EventCompaction, text)
-		case "model-switched":
-			m := kit.Map(data["model"])
-			if name := providerModel(kit.Str(m["providerID"]), kit.Str(m["id"])); name != "" {
-				event(model.EventModelChange, name)
-			}
-		case "agent-switched":
-			if agent := kit.Str(data["agent"]); agent != "" {
-				event("agent_switch", strings.TrimPrefix(kit.Str(data["previous"])+" → "+agent, " → "))
-			}
-		case "location-switched":
-			// The session moved to another directory or worktree; the session row says where
-			// it is now
-		case "idle":
-			// How the turn ended, once it had: the mark that it is over
-			var blocks []transcript.Block
-			switch kit.Str(data["outcome"]) {
-			case "interrupted":
-				if !stopped {
-					blocks = append(blocks, transcript.EventOf(model.EventInterrupted, "Interrupted"))
+				if text != "" {
+					add(transcript.User, transcript.TextOf(text))
 				}
-			case "failed":
-				// What went wrong, where the row says it; without it, that the turn failed,
-				// unless a response's error has said what went wrong already — said after it,
-				// the words that say nothing would be the error the turn ended on
-				if text := errorText(data["error"]); text != "" || !failed {
-					blocks = append(blocks, transcript.EventOf("error", kit.First(text, "The turn failed")))
+			case "assistant":
+				parts := kit.List(data["content"])
+				// Since 2.4 the parts are rows beside a row that carries none: a response is
+				// read the way it was written, whichever of the two it was
+				if own := beside[mid.String]; len(own) > 0 {
+					parts = own
 				}
-			case "succeeded":
-				// A turn that ended as it should: its last reply says so
+				var blocks []transcript.Block
+				for _, p := range parts {
+					blocks = append(blocks, blocksOf(kit.Map(p), unread)...)
+				}
+				if text, ok := data["content"].(string); ok && text != "" {
+					blocks = append(blocks, transcript.TextOf(text))
+				}
+				m := transcript.Message{ID: mid.String, Role: transcript.Assistant, At: at, Inherited: inherited, Blocks: blocks}
+				assistant(&m, data, parts)
+				// A response that ended in an error says which: the user stopping it, or the
+				// provider refusing it
+				if e := kit.Map(data["error"]); len(e) > 0 {
+					if kit.Str(e["type"]) == "aborted" {
+						m.Blocks = append(m.Blocks, transcript.EventOf(model.EventInterrupted, errorText(e)))
+						stopped = true
+					} else {
+						m.Blocks = append(m.Blocks, transcript.EventOf("error", errorText(e)))
+						failed = true
+					}
+				}
+				*msgs = append(*msgs, m)
+			case "system", "synthetic", "skill":
+				// Text OpenCode put before the model itself: updated instructions, a background
+				// command reporting in, the instructions of a skill once it was activated
+				text := strings.TrimSpace(kit.Str(data["text"]))
+				if desc := strings.TrimSpace(kit.Str(data["description"])); desc != "" && !strings.HasPrefix(text, desc) {
+					text = strings.TrimSpace(desc + "\n\n" + text)
+				}
+				if text != "" {
+					add(transcript.System, transcript.TextOf(text))
+				}
+			case "shell":
+				// A command the person ran themselves, with a !, beside the conversation
+				outcome := transcript.Outcome{}
+				if exit, ok := kit.ExitCode(data["exit"]); ok {
+					outcome.Exit = exit
+					outcome.Status = transcript.StatusOf(*exit != 0)
+				}
+				tm := kit.Map(data["time"])
+				if start, end := kit.Int(tm["created"]), kit.Int(tm["completed"]); start > 0 && end >= start {
+					outcome.DurMs = model.DurMs(end - start)
+				}
+				out := kit.Str(kit.Map(data["output"])["output"])
+				if out == "" {
+					out = kit.Str(data["output"])
+				}
+				add(transcript.System, transcript.CallOf(mid.String, "shell", map[string]any{"command": kit.Str(data["command"])}),
+					transcript.ResultOf(mid.String, "shell", out, outcome))
+			case "compaction":
+				// Where the context the model goes on from was rewritten, with the summary it
+				// went on from; a failed one has no summary, and its error says what happened.
+				// The messages before it stay in the table, so this adds the boundary, not a
+				// second copy.
+				text := strings.TrimSpace(kit.Str(data["summary"]))
+				if text == "" {
+					text = errorText(data["error"])
+				}
+				if text == "" {
+					text = "Context compacted"
+				}
+				event(model.EventCompaction, text)
+			case "model-switched":
+				m := kit.Map(data["model"])
+				if name := providerModel(kit.Str(m["providerID"]), kit.Str(m["id"])); name != "" {
+					event(model.EventModelChange, name)
+				}
+			case "agent-switched":
+				if agent := kit.Str(data["agent"]); agent != "" {
+					event("agent_switch", strings.TrimPrefix(kit.Str(data["previous"])+" → "+agent, " → "))
+				}
+			case "location-switched":
+				// The session moved to another directory or worktree; the session row says where
+				// it is now
+			case "idle":
+				// How the turn ended, once it had: the mark that it is over
+				var blocks []transcript.Block
+				switch kit.Str(data["outcome"]) {
+				case "interrupted":
+					if !stopped {
+						blocks = append(blocks, transcript.EventOf(model.EventInterrupted, "Interrupted"))
+					}
+				case "failed":
+					// What went wrong, where the row says it; without it, that the turn failed,
+					// unless a response's error has said what went wrong already — said after it,
+					// the words that say nothing would be the error the turn ended on
+					if text := errorText(data["error"]); text != "" || !failed {
+						blocks = append(blocks, transcript.EventOf("error", kit.First(text, "The turn failed")))
+					}
+				case "succeeded":
+					// A turn that ended as it should: its last reply says so
+				}
+				*msgs = append(*msgs, transcript.Message{ID: mid.String, Role: transcript.System, At: at, Inherited: inherited, Ends: true, Blocks: blocks})
+				stopped, failed = false, false
+			default:
+				unread(unknown("row", kind.String))
 			}
-			*msgs = append(*msgs, transcript.Message{ID: mid, Role: transcript.System, At: at, Inherited: inherited, Ends: true, Blocks: blocks})
-			stopped, failed = false, false
-		default:
-			unread(unknown("row", kind))
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return true, err
+		}
+		if n < batch {
+			break
 		}
 	}
-	return true, rows.Err()
+	return true, nil
 }
 
 // partsBeside are the parts a session's responses keep in session_part, by the message
@@ -759,7 +779,7 @@ FROM session_message m JOIN session_v2 s ON s.id = m.session_id WHERE m.session_
 // A part belongs to the message it names, as in 1.x; session_id is only where they are
 // looked up by. Measured on the database this was written against: no message has parts
 // both ways — a response is one or the other — and only a response's have them.
-func partsBeside(ctx context.Context, db *sql.DB, session string) (map[string][]any, error) {
+func partsBeside(ctx context.Context, db *sql.DB, session string, unread func(kind string)) (map[string][]any, error) {
 	if !kit.HasTable(db, "session_part") {
 		return nil, nil
 	}
@@ -770,17 +790,19 @@ func partsBeside(ctx context.Context, db *sql.DB, session string) (map[string][]
 	defer rows.Close()
 	out := map[string][]any{}
 	for rows.Next() {
-		var mid, raw string
-		if rows.Scan(&mid, &raw) != nil {
+		var mid, raw sql.NullString
+		if rows.Scan(&mid, &raw) != nil || !mid.Valid || !raw.Valid {
+			unread(unknown("part", "(null)"))
 			continue
 		}
 		var part map[string]any
-		// A part that will not parse is passed over; the response that holds it and its
-		// other parts are still read
-		if json.Unmarshal([]byte(raw), &part) != nil || part == nil {
+		// A part that will not parse is passed over, and said so; the response that holds
+		// it and its other parts are still read
+		if json.Unmarshal([]byte(raw.String), &part) != nil || part == nil {
+			unread(unknown("part", "(unparsable)"))
 			continue
 		}
-		out[mid] = append(out[mid], part)
+		out[mid.String] = append(out[mid.String], part)
 	}
 	return out, rows.Err()
 }
@@ -823,13 +845,9 @@ func readV1(ctx context.Context, db *sql.DB, id string, sess *model.Session, msg
 	}
 	sessionOf(row, sess)
 
-	rows, err := db.QueryContext(ctx, `
-SELECT m.id, m.data, p.data FROM message m LEFT JOIN part p ON p.message_id = m.id
-WHERE m.session_id = ? ORDER BY m.time_created, m.id, p.time_created, p.id`, id)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
+	// Joined rows are fetched a batch at a time in display order; a batch can end in the
+	// middle of a message's parts, so the message being built carries across batches
+	const batch = 512
 	var cur *transcript.Message
 	var curID string
 	var curData map[string]any
@@ -846,53 +864,74 @@ WHERE m.session_id = ? ORDER BY m.time_created, m.id, p.time_created, p.id`, id)
 		cur = nil
 	}
 	started := false // past the first row; cur is nil from then on for a message passed over
-	for rows.Next() {
-		var mid, msgRaw string
-		var partRaw sql.NullString
-		if err := rows.Scan(&mid, &msgRaw, &partRaw); err != nil {
+	for offset := 0; ; offset += batch {
+		rows, err := db.QueryContext(ctx, `
+SELECT m.id, m.data, p.data FROM message m LEFT JOIN part p ON p.message_id = m.id
+WHERE m.session_id = ? ORDER BY m.time_created, m.id, p.time_created, p.id LIMIT ? OFFSET ?`, id, batch, offset)
+		if err != nil {
 			return err
 		}
-		if !started || curID != mid {
-			flush()
-			started, curID, curData = true, mid, nil
-			// A message row that will not parse is skipped whole: its parts belong to a
-			// message that is not there to carry them
-			if json.Unmarshal([]byte(msgRaw), &curData) != nil || curData == nil {
+		n := 0
+		for rows.Next() {
+			n++
+			var mid, msgRaw sql.NullString
+			var partRaw sql.NullString
+			if err := rows.Scan(&mid, &msgRaw, &partRaw); err != nil {
+				rows.Close()
+				return err
+			}
+			if !started || curID != mid.String {
+				flush()
+				started, curID, curData = true, mid.String, nil
+				// A message row with a NULL in it, or that will not parse, is skipped whole
+				// and said so: its parts belong to a message that is not there to carry them
+				if !mid.Valid || !msgRaw.Valid || json.Unmarshal([]byte(msgRaw.String), &curData) != nil || curData == nil {
+					unread(unknown("row", "(unparsable)"))
+					continue
+				}
+				var role transcript.Role
+				switch r := kit.Str(curData["role"]); r {
+				case "user":
+					role = transcript.User
+				case "assistant":
+					role = transcript.Assistant
+				default:
+					// 1.x writes no other role: a message of one is passed over with its parts,
+					// once, as one that will not parse is. The role is what says whose its parts
+					// are — a tool part is a call the model made because the message is the
+					// assistant's — so read under a role guessed for it, its tools would be
+					// counted as this session's runs and failures on no evidence
+					unread(unknown("role", r))
+					continue
+				}
+				cur = &transcript.Message{ID: mid.String, Role: role, At: millis(kit.Map(curData["time"])["created"])}
+			}
+			if cur == nil || !partRaw.Valid {
 				continue
 			}
-			var role transcript.Role
-			switch r := kit.Str(curData["role"]); r {
-			case "user":
-				role = transcript.User
-			case "assistant":
-				role = transcript.Assistant
-			default:
-				// 1.x writes no other role: a message of one is passed over with its parts,
-				// once, as one that will not parse is. The role is what says whose its parts
-				// are — a tool part is a call the model made because the message is the
-				// assistant's — so read under a role guessed for it, its tools would be
-				// counted as this session's runs and failures on no evidence
-				unread(unknown("role", r))
+			var part map[string]any
+			if json.Unmarshal([]byte(partRaw.String), &part) != nil || part == nil {
+				unread(unknown("part", "(unparsable)")) // passed over, and said so; its message stands
 				continue
 			}
-			cur = &transcript.Message{ID: mid, Role: role, At: millis(kit.Map(curData["time"])["created"])}
-		}
-		if cur == nil || !partRaw.Valid {
-			continue
-		}
-		var part map[string]any
-		if json.Unmarshal([]byte(partRaw.String), &part) != nil || part == nil {
-			continue
-		}
-		switch kind := kit.Str(part["type"]); {
-		case kind == "file" && cur.Role == transcript.User:
-			if f, ok := attached(part); ok {
-				cur.Blocks = append(cur.Blocks, transcript.AttachmentOf(f))
+			switch kind := kit.Str(part["type"]); {
+			case kind == "file" && cur.Role == transcript.User:
+				if f, ok := attached(part); ok {
+					cur.Blocks = append(cur.Blocks, transcript.AttachmentOf(f))
+				}
+			case !besideV1(kind):
+				cur.Blocks = append(cur.Blocks, blocksOf(part, unread)...)
 			}
-		case !besideV1(kind):
-			cur.Blocks = append(cur.Blocks, blocksOf(part, unread)...)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		if n < batch {
+			break
 		}
 	}
 	flush()
-	return rows.Err()
+	return nil
 }

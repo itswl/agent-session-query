@@ -59,7 +59,7 @@ var Spec = sources.Spec{
 	// --resume takes a session's id (or a prefix of it, or its name) as the word after it,
 	// and finds the session in COPILOT_HOME from any directory
 	Resume: "copilot --resume",
-	Reads:  2,
+	Reads:  3, // 3: an input the cache's counts exceed clamps at none, never stands whole
 	Store:  "~/.copilot/session-state/<id>/events.jsonl",
 	// No Retention: Copilot CLI keeps a session until someone deletes it ("nothing expires
 	// them", copilot help sessions)
@@ -210,13 +210,12 @@ type usage struct {
 }
 
 // canonical is the call's counters in the record's shape: the input without what the
-// cache served or stored. An input smaller than the cache's counts cannot have held them
-// — they were counted apart from it — and it stands as it was given.
+// cache served or stored, clamped at none — as Codex clamps the same subtraction — so
+// counters the cache's counts exceed cannot leave a negative, or a double-counted,
+// input behind.
 func (u *usage) canonical() *model.Usage {
 	in, read, write := model.TokensOf(u.InputTokens), model.TokensOf(u.CacheReadTokens), model.TokensOf(u.CacheWriteTokens)
-	if read+write <= in {
-		in -= read + write
-	}
+	in = max(in-read-write, 0)
 	return &model.Usage{Input: in, Output: model.TokensOf(u.OutputTokens), CacheRead: read, CacheWrite: write,
 		Reasoning: model.TokensOf(u.ReasoningTokens)}
 }

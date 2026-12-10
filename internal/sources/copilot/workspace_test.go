@@ -76,3 +76,20 @@ func TestReadWorkspace(t *testing.T) {
 		t.Errorf("a file past the bound: %+v", ws)
 	}
 }
+
+// A workspace.yaml past the bound is not read whole to be refused: it says nothing.
+func TestWorkspaceTooLarge(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "workspace.yaml")
+	doc := "name: x\ncwd: /w\n# " + string(make([]byte, 0))
+	big := make([]byte, maxWorkspace+10)
+	copy(big, doc)
+	for i := range big {
+		if big[i] == 0 {
+			big[i] = 'x'
+		}
+	}
+	os.WriteFile(path, big, 0o644)
+	if ws := readWorkspace(path); ws.Name != "" || ws.Cwd != "" {
+		t.Errorf("an oversized workspace read as %+v, want nothing", ws)
+	}
+}

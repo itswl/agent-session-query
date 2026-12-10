@@ -1,10 +1,11 @@
 package copilot
 
 import (
-	"os"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/itswl/agent-session-query/internal/sources/kit"
 )
 
 // workspace is what workspace.yaml, beside a session's log, says of the session that its
@@ -17,11 +18,12 @@ type workspace struct {
 	Cwd           string // the directory the session started in
 }
 
-// readWorkspace reads a session's workspace.yaml; a file that is not there, or not
-// readable, says nothing.
+// readWorkspace reads a session's workspace.yaml; a file that is not there, past
+// maxWorkspace, or not readable, says nothing. The limit is enforced while reading, so
+// a file of any size costs at most maxWorkspace bytes held.
 func readWorkspace(path string) workspace {
-	raw, err := os.ReadFile(path)
-	if err != nil || len(raw) > maxWorkspace {
+	raw, err := kit.ReadLimited(path, maxWorkspace)
+	if err != nil {
 		return workspace{}
 	}
 	v := yamlScalars(string(raw))

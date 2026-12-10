@@ -17,10 +17,24 @@ import (
 // and the terminal — no shell, no asq waiting beneath it — so a Ctrl+C or a TERM is the
 // agent's alone, and when the agent ends, the command does.
 //
-// It is what `cd dir && agent …` in a shell would do, in a shell's order: the directory
-// is changed first, PWD and OLDPWD say so, and the agent is looked for on PATH from
-// there — a relative entry such as node_modules/.bin included.
+// The agent is looked up on PATH from where asq was launched, then the directory is
+// changed and PWD/OLDPWD say so, as a shell's cd would leave them.
 func resume(dir string, argv []string, _ string) error {
+	// argv[0] is resolved before the chdir, against the directory asq was launched
+	// from: resolving after it would let a relative PATH entry (node_modules/.bin
+	// in the session's cwd — a directory a transcript, not the user, named) supply
+	// the program asq hands the terminal to. A relative entry found this way is
+	// made absolute now, while it still names the launch directory's program.
+	path, err := exec.LookPath(argv[0])
+	if errors.Is(err, exec.ErrDot) {
+		err = nil // found through a relative entry of PATH, resolved below against the launch dir
+	}
+	if err != nil {
+		return err
+	}
+	if path, err = filepath.Abs(path); err != nil {
+		return err
+	}
 	env := os.Environ()
 	if dir != "" {
 		was, _ := os.Getwd()
@@ -31,16 +45,6 @@ func resume(dir string, argv []string, _ string) error {
 			return strings.HasPrefix(kv, "PWD=") || strings.HasPrefix(kv, "OLDPWD=")
 		})
 		env = append(env, "PWD="+dir, "OLDPWD="+was)
-	}
-	path, err := exec.LookPath(argv[0])
-	if errors.Is(err, exec.ErrDot) {
-		err = nil // found through a relative entry of PATH, as a shell would find it
-	}
-	if err != nil {
-		return err
-	}
-	if path, err = filepath.Abs(path); err != nil {
-		return err
 	}
 	return syscall.Exec(path, argv, env)
 }

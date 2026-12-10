@@ -20,7 +20,7 @@ func cmdOTel(ctx context.Context, args []string, io *streams) error {
 	endpoint := c.fs.String("endpoint", "", "the OTLP/HTTP collector (OTEL_EXPORTER_OTLP_ENDPOINT; or LANGFUSE_PUBLIC_KEY + LANGFUSE_SECRET_KEY)")
 	var headers multi
 	c.fs.Var(&headers, "header", "a header to send, Name=value (repeatable; OTEL_EXPORTER_OTLP_HEADERS)")
-	content := c.fs.String("content", "none", "how much of the conversation is sent: none (timings, models, tokens, tool names), asks (and what was asked and answered), all (and every tool's input and output)")
+	content := c.fs.String("content", "none", "how much of the conversation is sent: none (timings, models, tokens, tool names), asks (and what was asked and answered), all (and every tool's input and output; credential-shaped keys redacted, prose secrets are not detectable)")
 	settle := c.fs.Duration("settle", 2*time.Minute, "leave a turn until it has been quiet this long")
 	every := c.fs.Duration("every", 0, "keep running, exporting this often (0: once)")
 	resend := c.fs.Bool("resend", false, "send every selected turn again, whatever was sent before")
@@ -39,8 +39,8 @@ func cmdOTel(ctx context.Context, args []string, io *streams) error {
 	if target == "" && !*dry {
 		return usagef("where to?  --endpoint https://collector:4318, or set OTEL_EXPORTER_OTLP_ENDPOINT, or LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY  (--dry-run prints instead)")
 	}
-	if u, err := url.Parse(target); err == nil && u.Scheme == "http" && !server.IsLoopback(u.Hostname()) && level > otel.LevelNone && !*dry {
-		fmt.Fprintf(io.err, "asq otel: %s is plain HTTP: the conversation travels unencrypted\n", u.Host)
+	if u, err := url.Parse(target); err == nil && u.Scheme == "http" && !server.IsLoopback(u.Hostname()) && !*dry {
+		fmt.Fprintf(io.err, "asq otel: %s is plain HTTP: spans (and any headers) travel unencrypted, at every content level\n", u.Host)
 	}
 
 	a, err := open(ctx, c, io)
@@ -136,7 +136,7 @@ func collector(endpoint string, flags []string) (string, map[string]string, erro
 			name, value, ok = h[:i], h[i+1:], true
 		}
 		if !ok || strings.TrimSpace(name) == "" {
-			return "", nil, fmt.Errorf("--header wants Name=value, got %q", h)
+			return "", nil, fmt.Errorf("--header wants Name=value (the header given has no '='; its value is not echoed)")
 		}
 		headers[strings.TrimSpace(name)] = strings.TrimSpace(value)
 	}
@@ -147,6 +147,13 @@ func collector(endpoint string, flags []string) (string, map[string]string, erro
 		public, secret := os.Getenv("LANGFUSE_PUBLIC_KEY"), os.Getenv("LANGFUSE_SECRET_KEY")
 		if public != "" && secret != "" {
 			host := envOr("LANGFUSE_HOST", envOr("LANGFUSE_BASE_URL", "https://cloud.langfuse.com"))
+			hu, herr := url.Parse(host)
+			if herr != nil || hu.Host == "" || (hu.Scheme != "http" && hu.Scheme != "https") {
+				return "", nil, fmt.Errorf("LANGFUSE_HOST is not an http(s) address with a scheme (e.g. https://cloud.langfuse.com)")
+			}
+			if hu.Scheme == "http" && !server.IsLoopback(hu.Hostname()) {
+				return "", nil, fmt.Errorf("LANGFUSE_HOST is plain HTTP to a non-loopback host: the Langfuse keys would travel unencrypted — use https, or a loopback address")
+			}
 			endpoint = strings.TrimRight(host, "/") + "/api/public/otel"
 			if _, set := headers["Authorization"]; !set {
 				headers["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(public+":"+secret))
@@ -156,7 +163,12 @@ func collector(endpoint string, flags []string) (string, map[string]string, erro
 	if endpoint != "" {
 		u, err := url.Parse(endpoint)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return "", nil, fmt.Errorf("the collector is an http(s) address, not %q", endpoint)
+			shown := endpoint
+			if err == nil && u != nil {
+				u.User = nil
+				shown = u.String()
+			}
+			return "", nil, fmt.Errorf("the collector is an http(s) address, not %q", shown)
 		}
 	}
 	return endpoint, headers, nil

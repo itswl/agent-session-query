@@ -38,6 +38,7 @@ type Index struct {
 	stamp   string // "" while records are only the last answer: see load
 	records []Entry
 	loaded  bool
+	loadErr error // the last load's failure, for Entry and ByFile, which return none
 }
 
 // At is the index of a sessions directory.
@@ -96,6 +97,15 @@ func (x *Index) Entries() ([]Entry, error) {
 	return out, nil
 }
 
+// Err is the failure of the last load Entry or ByFile fell back on, if there was one:
+// a record found there is the last one read, and this says it may not be the current one.
+// Nil when the index read clean, or was never asked.
+func (x *Index) Err() error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.loadErr
+}
+
 // Entry finds the record of a session by its id.
 func (x *Index) Entry(id string) (Entry, bool) {
 	records, _ := x.load()
@@ -137,11 +147,19 @@ func (x *Index) isFile(name string) bool {
 //
 // Only the name of a recorded file is used, and it is looked for beside the index. The
 // recorded path is whatever the index says: for a directory copied from another machine
-// it names a path there, and a doctored index could name any file on this one.
+// it names a path there, and a doctored index could name any file on this one. A name
+// beside the index that is a link out of it is not beside it either: the transcript
+// must resolve inside the index's directory (itself resolved first, so a store reached
+// through a link contains its own). Where the directory cannot be resolved, no
+// transcript is taken to be in it.
 func (x *Index) fileOf(e Entry, has func(name string) bool) string {
 	for _, name := range candidates(e) {
-		if has(name) {
-			return filepath.Join(x.Dir, name)
+		if !has(name) {
+			continue
+		}
+		file := filepath.Join(x.Dir, name)
+		if kit.Within(x.Dir, file) {
+			return file
 		}
 	}
 	return ""
@@ -174,6 +192,7 @@ func (x *Index) load() ([]Entry, error) {
 		return x.records, nil
 	}
 	records, err := readIndex(x.Path)
+	x.loadErr = err
 	if err != nil {
 		// Only a read that worked is kept — and what the last one that worked said is
 		// still handed back with the error: a file caught mid-rewrite is a reason to say
@@ -184,10 +203,15 @@ func (x *Index) load() ([]Entry, error) {
 	return records, nil
 }
 
+// maxIndexFile bounds what readIndex reads of an index: one record per session, a few
+// hundred bytes each — megabytes of sessions, not hundreds. Past it the index is refused
+// whole (and said so), rather than held in memory to be refused in part.
+const maxIndexFile = 64 << 20
+
 // readIndex decodes the index in the file's own order. A Go map would lose it, and the
 // order decides which of two keys naming one session is the session's record: the first.
 func readIndex(path string) ([]Entry, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := kit.ReadLimited(path, maxIndexFile)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil

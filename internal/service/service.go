@@ -163,16 +163,74 @@ func (m *Machine) Plan(s Setup) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := validateSetup(s); err != nil {
+		return nil, err
+	}
 	shown := s
 	shown.Env = nil
 	for _, v := range s.Env {
-		if v.Name == Secret {
-			v.Value = "<" + Secret + ">"
-		}
-		shown.Env = append(shown.Env, v)
+		shown.Env = append(shown.Env, Var{v.Name, planValue(v)})
 	}
 	return &Plan{Manager: mg.name(), Definition: mg.where(), Content: string(mg.render(shown)),
 		Commands: mg.loadSteps(), Notes: m.notes(mg, s)}, nil
+}
+
+// validateSetup refuses words a line-based definition cannot hold: a newline in any
+// word written into a systemd unit would end its setting and let the rest of the word
+// be read as a new one (ExecStartPre and friends). The same refusal in Install and
+// Plan, before anything is rendered or written.
+func validateSetup(s Setup) error {
+	bad := func(what, v string) error {
+		if strings.ContainsAny(v, "\n\r") {
+			return fmt.Errorf("%s holds a newline, which a service definition cannot carry: %q", what, v)
+		}
+		return nil
+	}
+	if err := bad("the binary path", s.Binary); err != nil {
+		return err
+	}
+	for _, a := range s.Args {
+		if err := bad("an argument", a); err != nil {
+			return err
+		}
+	}
+	for _, v := range s.Env {
+		if err := bad("the value of "+v.Name, v.Value); err != nil {
+			return err
+		}
+		if err := bad("an environment name", v.Name); err != nil {
+			return err
+		}
+	}
+	for _, d := range s.Writable {
+		if err := bad("a writable path", d); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// planValue is what a plan shows for one variable: the value only for names that are
+// locators or plain settings, masked for anything that could carry a credential. The
+// token keeps its named placeholder, as before.
+func planValue(v Var) string {
+	if v.Name == Secret {
+		return "<" + Secret + ">"
+	}
+	upper := strings.ToUpper(v.Name)
+	for _, frag := range []string{"TOKEN", "SECRET", "KEY", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH"} {
+		if strings.Contains(upper, frag) {
+			return "***"
+		}
+	}
+	switch upper {
+	case "TZ", "HOME", "ASQ_HOST", "ASQ_PORT", "ASQ_INDEX", "ASQ_STATE", "ASQ_PATH", "ASQ_ONLY", "CLICOLOR", "NO_COLOR":
+		return v.Value
+	}
+	if strings.HasPrefix(upper, "XDG_") || strings.HasSuffix(upper, "_HOME") {
+		return v.Value // store locators: where things are kept, not what unlocks them
+	}
+	return "***"
 }
 
 // Installed is what Install did.
@@ -198,6 +256,9 @@ type Installed struct {
 func (m *Machine) Install(s Setup, force bool) (*Installed, error) {
 	mg, err := m.manager()
 	if err != nil {
+		return nil, err
+	}
+	if err := validateSetup(s); err != nil {
 		return nil, err
 	}
 	if m.UID == 0 {
@@ -727,11 +788,35 @@ func removeFile(path string) error {
 	return nil
 }
 
-// said is a command as a person would type it.
+// said is a command as a person would type it. Only Windows' own commands are
+// quoted for PowerShell: launchctl/systemctl lines are typed in a POSIX shell on
+// the machines that run them, and quoted so wherever this host runs them (the
+// tests exercise every manager on every host).
 func said(name string, args ...string) string {
 	words := []string{name}
 	for _, a := range args {
-		words = append(words, app.ShellArg(a))
+		if runtime.GOOS == "windows" && name == "schtasks" {
+			words = append(words, psWord(a))
+		} else {
+			words = append(words, app.ShellArg(a))
+		}
 	}
 	return strings.Join(words, " ")
+}
+
+// psWord is a word as PowerShell reads it (the shell that runs said commands on
+// Windows: schtasks lines and the like): bare when plain, else single-quoted, which
+// expands nothing — a $ or ` in a cmd-style double-quoted word would be read by
+// PowerShell as a variable or an escape. A single quote is doubled.
+func psWord(s string) string {
+	safe := s != ""
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(`-_./\:@+`, r)) {
+			safe = false
+		}
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }

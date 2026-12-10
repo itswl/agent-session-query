@@ -82,8 +82,10 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		w.WriteHeader(499)
 	default:
 		s.logf("%s %s: %v", r.Method, r.URL.Path, err)
-		// Not the index's alone to say: since why, a 500 may be git's, which the index never heard of
-		msg := "asq could not answer: " + err.Error()
+		// The caller gets a generic word and the log keeps the detail, which may name
+		// paths and tools on this machine that are not the caller's to learn. (Not the
+		// index's alone to say: since why, a 500 may be git's.)
+		msg := "asq could not answer: something went wrong on this side — see the server log"
 		if s.app.Index.Damage(err) {
 			msg += " — the index is damaged, and is set aside and made anew from the stores within seconds"
 		}

@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -139,14 +140,38 @@ func letGo(db *sql.DB, idle int) {
 
 // create makes the index file when it is not there, readable by its owner alone: it holds
 // everything the transcripts do. A file that cannot be opened is SQLite's to say so of.
+// A file already there with broader permissions is tightened to its owner's alone (see
+// tighten), as is a directory made for it; a directory already there — a shared cache
+// folder, a volume — is left as its owner has it.
 func create(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	_, derr := os.Stat(dir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
+	}
+	if derr != nil && runtime.GOOS != "windows" {
+		os.Chmod(dir, 0o700) //nolint:errcheck // best effort: the file's own tightening is what matters
 	}
 	if f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
 		f.Close()
 	}
+	tighten(path)
 	return nil
+}
+
+// tighten makes the index file, and the log and shared memory SQLite keeps beside it when
+// they are there, readable by their owner alone: a file an older asq or SQLite's defaults
+// left broader holds everything the transcripts do. Best effort, and nothing on Windows,
+// where permissions are not kept as Unix keeps them.
+func tighten(path string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if info, err := os.Stat(p); err == nil && info.Mode().Perm()&0o077 != 0 {
+			os.Chmod(p, 0o600) //nolint:errcheck // best effort
+		}
+	}
 }
 
 // identify is the file at path, as os.SameFile tells one file from another. On Windows that
@@ -270,6 +295,7 @@ func (ix *Index) follow() (string, error) {
 		ix.Damage(err)
 		return why, err
 	}
+	tighten(ix.path)
 	info, err := identify(ix.path)
 	if err != nil {
 		return why, err

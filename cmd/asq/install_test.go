@@ -107,7 +107,7 @@ func TestTheInstallerUpgradesWhereAsqIs(t *testing.T) {
 			program(t, filepath.Join(tools, "asq"), tc.existing)
 		}
 		cmd := exec.Command("sh", script)
-		cmd.Env = []string{"PATH=" + fake + ":" + tools + ":" + filepath.Join(home, ".local", "bin") + ":/usr/bin:/bin", "HOME=" + home, "RELEASE=" + rel, "SHELL=/bin/sh", "NO_SUDO=1"}
+		cmd.Env = []string{"PATH=" + fake + ":" + tools + ":" + filepath.Join(home, ".local", "bin") + ":/usr/bin:/bin", "HOME=" + home, "RELEASE=" + rel, "SHELL=/bin/sh", "NO_SUDO=1", "ASQ_SKIP_ATTESTATION=1"}
 		if tc.named {
 			cmd.Env = append(cmd.Env, "INSTALL_DIR="+filepath.Join(home, "named"))
 		}
@@ -162,7 +162,7 @@ func TestTheInstallerLeavesHomebrewsAsqToHomebrew(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd := exec.Command("sh", script)
-		cmd.Env = []string{"PATH=" + fake + ":" + filepath.Join(brew, "bin") + ":/usr/bin:/bin", "HOME=" + home, "RELEASE=" + rel, "SHELL=/bin/sh", "NO_SUDO=1"}
+		cmd.Env = []string{"PATH=" + fake + ":" + filepath.Join(brew, "bin") + ":/usr/bin:/bin", "HOME=" + home, "RELEASE=" + rel, "SHELL=/bin/sh", "NO_SUDO=1", "ASQ_SKIP_ATTESTATION=1"}
 		if named {
 			cmd.Env = append(cmd.Env, "INSTALL_DIR="+filepath.Join(home, "named"))
 		}
@@ -182,6 +182,68 @@ func TestTheInstallerLeavesHomebrewsAsqToHomebrew(t *testing.T) {
 		}
 		if got, err := exec.Command(filepath.Join(home, "named", "asq"), "--version").Output(); err != nil || strings.TrimSpace(string(got)) != "asq v9.9.9" {
 			t.Errorf("named: says %q, %v\n%s", got, err, out)
+		}
+	}
+}
+
+// A VERSION that is not a plain release tag never reaches a URL, and installing the
+// version already installed (the fake's latest is v9.9.9) is refused unless downgrades
+// are allowed.
+func TestTheInstallerValidatesVersionAndRefusesDowngrades(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("install.sh is for macOS and Linux; Windows has install.ps1")
+	}
+	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+		t.Skip("no release for this machine")
+	}
+	script, err := filepath.Abs(filepath.Join("..", "..", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(t *testing.T, existing string, env ...string) (string, error) {
+		t.Helper()
+		home := t.TempDir()
+		fake, rel := filepath.Join(home, "fake"), filepath.Join(home, "release")
+		os.MkdirAll(rel, 0o755)
+		os.MkdirAll(fake, 0o755)
+		if err := os.WriteFile(filepath.Join(fake, "curl"), []byte(fakeCurl), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		release(t, rel)
+		tools := filepath.Join(home, "tools")
+		if existing != "" {
+			program(t, filepath.Join(tools, "asq"), existing)
+		}
+		cmd := exec.Command("sh", script)
+		cmd.Env = append([]string{"PATH=" + fake + ":" + tools + ":/usr/bin:/bin", "HOME=" + home, "RELEASE=" + rel, "SHELL=/bin/sh", "NO_SUDO=1", "ASQ_SKIP_ATTESTATION=1"}, env...)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	for _, bad := range []string{"../../etc/passwd", "v1.2", "1.2.3", "v1.2.3/x?y=1"} {
+		out, err := run(t, "", "VERSION="+bad)
+		if err == nil || !strings.Contains(out, "VERSION must look like") {
+			t.Errorf("VERSION=%s: %v\n%s", bad, err, out)
+		}
+	}
+	// The installed asq is v9.9.9, the fake's latest: reinstalling it is a downgrade
+	// refused until allowed.
+	out, err := run(t, "asq v9.9.9")
+	if err == nil || !strings.Contains(out, "not newer") {
+		t.Errorf("same-version reinstall: %v\n%s", err, out)
+	}
+	if out, err := run(t, "asq v9.9.9", "ASQ_ALLOW_DOWNGRADE=1"); err != nil {
+		t.Errorf("allowed reinstall: %v\n%s", err, out)
+	}
+	// The scripts carry the same guards for PowerShell readers: a grep-level check that
+	// install.ps1 validates before building its URL.
+	ps1, err := os.ReadFile(filepath.Join("..", "..", "install.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, needle := range []string{"must look like v1.2.0", "ASQ_ALLOW_DOWNGRADE", "gh attestation verify", "ZipFile"} {
+		if !strings.Contains(string(ps1), needle) {
+			t.Errorf("install.ps1 lacks %q", needle)
 		}
 	}
 }

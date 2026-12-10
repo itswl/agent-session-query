@@ -12,6 +12,8 @@
 #                                                       where the asq on the PATH is
 #   INSTALL_DIR=/usr/local/bin sh install.sh            the system-wide place, which needs sudo
 #   ASQ_REPO=you/fork sh install.sh                     releases of a fork
+#   ASQ_ALLOW_DOWNGRADE=1 sh install.sh                 reinstall the same version, or an older one
+#   ASQ_SKIP_ATTESTATION=1 sh install.sh                skip the gh attestation check (warned)
 set -eu
 
 REPO="${ASQ_REPO:-itswl/agent-session-query}"
@@ -63,6 +65,33 @@ if [ -z "$version" ]; then
   echo "install.sh: could not find the latest release; name one: VERSION=v1.2.0 sh install.sh" >&2
   exit 1
 fi
+# The version goes into a URL below: it must be a plain release tag, nothing with a
+# slash, a dot-dot or a query in it.
+if ! printf '%s' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
+  echo "install.sh: VERSION must look like v1.2.0 (optionally -pre or +build), not: $version" >&2
+  exit 1
+fi
+# Refuse to go backwards (or reinstall the same) over an asq already installed, unless
+# asked: a downgrade undoes fixes, and an old archive name is an easy fat-finger.
+if [ -n "$was" ] && [ -z "${ASQ_ALLOW_DOWNGRADE:-}" ]; then
+  if printf '%s' "$was" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
+    if awk -v a="$version" -v b="$was" 'BEGIN {
+        split(substr(a,2), pa, "."); split(substr(b,2), pb, ".")
+        for (i=1; i<=3; i++) {
+          na = pa[i]+0; nb = pb[i]+0
+          gsub(/[^0-9].*$/, "", pa[i]); gsub(/[^0-9].*$/, "", pb[i])
+          if ((pa[i]+0) != (pb[i]+0)) exit ((pa[i]+0) < (pb[i]+0)) ? 0 : 1
+        }
+        sa = (index(a,"-") ? substr(a, index(a,"-")+1) : ""); sb = (index(b,"-") ? substr(b, index(b,"-")+1) : "")
+        sub(/\+.*/, "", sa); sub(/\+.*/, "", sb)
+        if (sa != sb) exit (sa == "" || (sb != "" && sa < sb)) ? 1 : 0
+        exit 0 }'; then
+      echo "install.sh: $version is not newer than the asq already installed ($was at $current): refusing" >&2
+      echo "  name ASQ_ALLOW_DOWNGRADE=1 sh install.sh to install it anyway" >&2
+      exit 1
+    fi
+  fi
+fi
 
 archive="asq-$os-$arch.tar.gz"
 base="https://github.com/$REPO/releases/download/$version"
@@ -94,7 +123,27 @@ if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
   exit 1
 fi
 
-tar -xzf "$tmp/$archive" -C "$tmp"
+# A build attestation says who built the archive (the checksum above only says the
+# download matches what this same origin published). When gh is there it must verify;
+# when it is not, install goes on, warned — the checksum is same-origin only.
+if [ -n "${ASQ_SKIP_ATTESTATION:-}" ]; then
+  echo "install.sh: ASQ_SKIP_ATTESTATION is set: not verifying the build attestation" >&2
+elif command -v gh >/dev/null 2>&1; then
+  if ! gh attestation verify "$tmp/$archive" --repo "$REPO"; then
+    echo "install.sh: gh attestation verify failed for $archive: refusing to install it" >&2
+    exit 1
+  fi
+else
+  echo "install.sh: warning: gh is not installed, so no build-attestation check; the checksum is same-origin only" >&2
+fi
+
+# Only the asq member is taken from the archive, and no member may point outside the
+# directory it is unpacked into.
+if ! tar -tzf "$tmp/$archive" | awk '/^\// || /(^|\/)\.\.\// { bad=1 } END { exit bad }'; then
+  echo "install.sh: $archive holds a member with an absolute or parent path: refusing" >&2
+  exit 1
+fi
+tar -xzf "$tmp/$archive" -C "$tmp" asq
 chmod +x "$tmp/asq"
 
 # The default directory is the user's own and always writable. One that was named and

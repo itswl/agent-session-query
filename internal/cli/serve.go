@@ -67,6 +67,10 @@ func cmdServe(ctx context.Context, args []string, io *streams) error {
 		State: app.StateDir(), ProxyHeader: *proxyHeader, ProxyHeaderSetting: proxySetting}
 	if *pageDir != "" {
 		opts.Page, opts.Live = os.DirFS(*pageDir), true
+		// Said once, where it is asked for: a live directory is read on every request,
+		// and only the page's own kinds of file are served from it (see the server) —
+		// it is for working on the page, not a general file server.
+		fmt.Fprintf(io.err, "asq: --page-dir serves %s live, read afresh on every request (page files only; no dotfiles)\n", *pageDir)
 	}
 	srv, err := server.New(a, opts)
 	if err != nil {

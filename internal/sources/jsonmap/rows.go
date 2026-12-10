@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math"
 	"strings"
 	"unicode"
 
@@ -412,9 +411,9 @@ func nestedTool(m transcript.Message, msg *message, unread func(kind string)) (t
 // codes for a crash run past 2^31.
 func outcomeOf(failed bool, details map[string]any) transcript.Outcome {
 	o := transcript.Outcome{}
-	if code, ok := kit.Num(details["exitCode"]); ok && code >= math.MinInt32 && code <= math.MaxUint32 {
-		o.Exit = transcript.ExitOf(int(code))
-		failed = failed || code != 0
+	if exit, ok := kit.ExitCode(details["exitCode"]); ok {
+		o.Exit = exit
+		failed = failed || *exit != 0
 	}
 	if ms, ok := kit.Num(details["durationMs"]); ok && ms > 0 && ms <= maxDurMs {
 		o.DurMs = int64(ms)

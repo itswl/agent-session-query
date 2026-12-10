@@ -50,6 +50,7 @@ var Spec = sources.Spec{
 	// Set for its Bash tool's commands, and the servers it starts on stdio
 	SessionVars: []string{"CLAUDE_CODE_SESSION_ID"},
 	ResumeHere:  true,
+	Keeps:       true, // its adapter is a Keeper (Files below)
 	Reads:       6,
 	Store:       "~/.claude/projects/<project>/<session>.jsonl",
 	// Claude Code sweeps every project after a session starts; from v2.1.248 it keeps the
@@ -351,6 +352,7 @@ func (s *Source) Read(ctx context.Context, ref sources.Ref, w *transcript.Writer
 	w.S.Path = path
 	var meta map[string]any
 	forkStart := ""
+	forkKnown := true // whether forkStartOf found the fork's first own row, or failed trying
 	if sub {
 		meta = kit.Map(kit.ReadJSON(metaPath(path)))
 		// A fork opens with a copy of its parent's conversation — the parent's rows as they
@@ -359,7 +361,10 @@ func (s *Source) Read(ctx context.Context, ref sources.Ref, w *transcript.Writer
 		// its rows are inherited and carry no usage, so a fork's turns and counters are its
 		// own.
 		if kit.Str(meta["agentType"]) == "fork" {
-			forkStart = forkStartOf(path, kit.Str(meta["toolUseId"]))
+			forkStart, forkKnown = forkStartOf(path, kit.Str(meta["toolUseId"]))
+			if !forkKnown {
+				w.Unread("fork:unreadable") // every row is read as the parent's, below
+			}
 		}
 	}
 
@@ -653,12 +658,20 @@ func parentOf(path string) (session, run string) {
 	return "", ""
 }
 
+// unknownForkStart is what forkStartOf returns when the fork's first own row could not
+// be found because the transcript could not be read: a uuid no row carries, so every
+// row stays inherited. A fork's copy read as its own work spends the parent's tokens a
+// second time; its own work read as copied only underscores it — the conservative side
+// of not knowing.
+const unknownForkStart = "\x00fork"
+
 // forkStartOf is the uuid of the row that hands a fork its directive: the result of the
 // call that started it beside Claude Code's <fork-boilerplate>. Everything before it is
-// the parent's. Empty when the transcript has no such row, and then nothing is inherited.
-func forkStartOf(path, callID string) string {
+// the parent's. ("", true) when the transcript has no such row, and then nothing is
+// inherited; (unknownForkStart, false) when it could not be read for one.
+func forkStartOf(path, callID string) (string, bool) {
 	start := ""
-	_ = kit.Lines(path, func(line []byte) bool {
+	err := kit.Lines(path, func(line []byte) bool {
 		if !bytes.Contains(line, []byte("<fork-boilerplate>")) || (callID != "" && !bytes.Contains(line, []byte(callID))) {
 			return true
 		}
@@ -669,7 +682,10 @@ func forkStartOf(path, callID string) string {
 		start = r.UUID
 		return start == ""
 	})
-	return start
+	if err != nil {
+		return unknownForkStart, false
+	}
+	return start, true
 }
 
 // commandAsk renders a slash command row as what the person typed: "/review the diff".
@@ -1112,6 +1128,14 @@ func (s *Source) savedOutput(text, rowPath string) string {
 	}
 	path := filepath.Join(s.root, project, session, "tool-results", file)
 	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return "" // a link is not a regular file, and is not followed here
+	}
+	// The pieces are joined under this source's root, but a piece of the way there — the
+	// project, the session, tool-results — could itself be a link out of it: the file
+	// must resolve inside the root, its intermediate directories with it (the root
+	// itself resolved first, so a relocated store reached through a link contains its
+	// own). The parent dir is the check: the file alone is not a link, by the Lstat above.
+	if !kit.Within(s.root, filepath.Dir(path)) {
 		return ""
 	}
 	return path

@@ -162,7 +162,7 @@ FROM session_windows w`)
 				Key: path + "#" + id.String,
 				Stamp: strings.Join([]string{strconv.FormatInt(updated, 36), strconv.FormatInt(transcript, 36),
 					strconv.FormatInt(seq, 36), jsonmap.StampOf(status.String, name.String, mdl.String)}, "."),
-				ModTime: time.UnixMilli(max(updated, transcript)),
+				ModTime: kit.MillisTime(max(updated, transcript)),
 			})
 		}
 		return rows.Err()
@@ -223,35 +223,49 @@ FROM session_windows WHERE session_id = ?`, id).Scan(&status, &mdl, &name, &bega
 		if cols, err := kit.Columns(conn, "transcript_events"); err == nil && cols["event_zstd"] {
 			packed = "event_zstd"
 		}
-		rows, err := conn.QueryContext(ctx, `SELECT event_json, `+packed+` FROM transcript_events WHERE session_id = ? ORDER BY seq`, id)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
+		// Events are fetched a batch at a time, in seq order, rather than the whole
+		// session in one query; the reader's state carries across batches, so a batch
+		// boundary falls where no row boundary would be noticed.
+		const batch = 512
 		reader := &jsonmap.Reader{Unread: func(kind string) { unread = append(unread, kind) }}
-		for rows.Next() {
-			var text sql.NullString
-			var zst []byte
-			if err := rows.Scan(&text, &zst); err != nil {
+		for offset := 0; ; offset += batch {
+			rows, err := conn.QueryContext(ctx, `SELECT event_json, `+packed+` FROM transcript_events WHERE session_id = ? ORDER BY seq LIMIT ? OFFSET ?`, id, batch, offset)
+			if err != nil {
 				return err
 			}
-			event := []byte(text.String)
-			if !text.Valid && len(zst) > 0 {
-				if event, err = unpack(zst); err != nil {
-					continue // one event that cannot be unpacked does not cost the session
+			n := 0
+			for rows.Next() {
+				n++
+				var text sql.NullString
+				var zst []byte
+				if err := rows.Scan(&text, &zst); err != nil {
+					rows.Close()
+					return err
+				}
+				event := []byte(text.String)
+				if !text.Valid && len(zst) > 0 {
+					if event, err = unpack(zst); err != nil {
+						unread = append(unread, "event:zstd") // said, though the rest of the session is read
+						continue                              // one event that cannot be unpacked does not cost the session
+					}
+				}
+				if m, ok := reader.Row(event); ok {
+					msgs = append(msgs, m)
+				}
+				if m, ok := reader.Take(); ok {
+					msgs = append(msgs, m)
 				}
 			}
-			if m, ok := reader.Row(event); ok {
-				msgs = append(msgs, m)
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return err
 			}
-			if m, ok := reader.Take(); ok {
-				msgs = append(msgs, m)
+			if n < batch {
+				break
 			}
 		}
 		sess.Cwd = reader.Cwd
-		if err := rows.Err(); err != nil {
-			return err
-		}
 		// Cold storage moves a session's events out of transcript_events, to a file or a
 		// table of its own, which this does not read: what was moved is missing from the
 		// session. The session says so where it begins, which is where the events moved
@@ -299,13 +313,16 @@ func jsonmapMillis(ms int64) time.Time {
 	if ms <= 0 {
 		return time.Time{}
 	}
-	return time.UnixMilli(ms).UTC()
+	return kit.MillisTime(ms) // 0 above, and past the last instant a time.Time holds, is none
 }
 
 // readFile reads a session of the older layout: its transcript file, and what the index
 // says about it.
 func (s *Source) readFile(ctx context.Context, ref sources.Ref, w *transcript.Writer) error {
 	entry, _ := s.index.ByFile(ref.Key)
+	if err := s.index.Err(); err != nil {
+		w.Unread("index:unreadable") // the record above is the last one read, if any
+	}
 	w.S.Path = ref.Key
 	w.S.ID = kit.First(entry.ID, strings.TrimSuffix(filepath.Base(ref.Key), ".jsonl"))
 	if info := entry.Info; info != nil {

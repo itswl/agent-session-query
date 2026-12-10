@@ -162,7 +162,13 @@ func (s *Source) Scan(ctx context.Context) ([]sources.Ref, error) {
 			}
 			dir := filepath.Join(projectDir, session.Name())
 			path, ok, err := current(dir)
-			if err != nil || !ok {
+			if err != nil {
+				// A session whose current link cannot be read is not a session that is
+				// gone: the rest is listed, and the error says the list is short
+				unread = errors.Join(unread, err)
+				continue
+			}
+			if !ok {
 				continue
 			}
 			info, err := os.Stat(path)

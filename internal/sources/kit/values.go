@@ -129,11 +129,11 @@ func ContentText(v any) string {
 		return t
 	case map[string]any:
 		for _, key := range []string{"text", "content", "thinking"} {
-			switch inner := t[key].(type) {
-			case string:
-				return inner
-			case []any:
-				return ContentText(inner)
+			// An empty text is no text: a block that names one key emptily and another
+			// with words says its words under the second, so fall through rather than
+			// return the empty one
+			if text := ContentText(t[key]); text != "" {
+				return text
 			}
 		}
 	case []any:
@@ -180,6 +180,46 @@ func Time(v any) time.Time {
 		return Epoch(f)
 	}
 	return time.Time{}
+}
+
+// ExitCode reads an exit code from a loosely-typed value: a whole number within
+// [MinInt32, MaxUint32] — signed where a process returns one, unsigned on Windows,
+// whose crash codes run past 2^31 — as a fresh int, or (nil, false) for anything else. A
+// fractional or out-of-range figure is damage, not a code: converting it would let the
+// platform pick the value (see Int).
+func ExitCode(v any) (*int, bool) {
+	n, ok := Num(v)
+	if !ok || n != math.Trunc(n) || n < math.MinInt32 || n > math.MaxUint32 {
+		return nil, false
+	}
+	code := int(n)
+	return &code, true
+}
+
+// SaturatingAdd adds two counts without wrapping: a sum past what an int64 holds stays
+// at the most it holds, rather than turning negative.
+func SaturatingAdd(a, b int64) int64 {
+	if b > 0 && a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	if b < 0 && a < math.MinInt64-b {
+		return math.MinInt64
+	}
+	return a + b
+}
+
+// maxMillis is the last millisecond whose instant a time.Time holds: 9999-12-31T23:59:59.999Z.
+const maxMillis = 253402300799999
+
+// MillisTime converts milliseconds since the epoch to UTC, or the zero time for a count
+// below zero or past the last instant a time.Time holds — the guard Epoch keeps, for a
+// count a CLI wrote as milliseconds and nothing else. Zero is the epoch itself; a caller
+// for whom zero means absent checks before calling.
+func MillisTime(ms int64) time.Time {
+	if ms < 0 || ms > maxMillis {
+		return time.Time{}
+	}
+	return time.UnixMilli(ms).UTC()
 }
 
 // Epoch converts an epoch count to UTC, whatever unit it was written in. The magnitude

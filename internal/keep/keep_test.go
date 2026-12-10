@@ -196,32 +196,41 @@ func TestHeldRefusesEscapingKey(t *testing.T) {
 	}
 }
 
+// lockRounds is how many times TestUpdateSettingsConcurrent runs its twenty updates one
+// after another: whether a lock lets a second writer in, or refuses one, is a matter of
+// timing, and one round has little of it. The lock Windows had before LockFileEx failed
+// three of the seven test runs it was given.
+const lockRounds = 10
+
 // Concurrent Updates to the settings — as two asq processes would make — lose none of
-// each other's changes.
+// each other's changes, round after round.
 func TestUpdateSettingsConcurrent(t *testing.T) {
 	state := t.TempDir()
-	var wg sync.WaitGroup
-	for i := range 20 {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			if _, err := Update(state, func(s Settings) (Settings, error) {
-				return s.Star("claude", fmt.Sprint(i), true), nil
-			}); err != nil {
-				t.Error(err)
-			}
-		}(i)
-	}
-	wg.Wait()
-	got, err := Load(state)
-	if err != nil || len(got.IDs("claude")) != 20 {
-		t.Errorf("settings after concurrent updates = %+v, %v", got, err)
+	for round := range lockRounds {
+		var wg sync.WaitGroup
+		for i := range 20 {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				if _, err := Update(state, func(s Settings) (Settings, error) {
+					return s.Star("claude", fmt.Sprint(i), true), nil
+				}); err != nil {
+					t.Error(err)
+				}
+			}(i)
+		}
+		wg.Wait()
+		// Checked after each round: the next one asks for the same sessions, and would
+		// put back what a round lost
+		if got, err := Load(state); err != nil || len(got.IDs("claude")) != 20 {
+			t.Fatalf("round %d: settings = %+v, %v", round, got, err)
+		}
 	}
 	// A Dir saved relative is loaded absolute
 	if err := Save(state, Settings{Dir: "relative/kept"}); err != nil {
 		t.Fatal(err)
 	}
-	got, _ = Load(state)
+	got, _ := Load(state)
 	if !filepath.IsAbs(got.Dir) {
 		t.Errorf("loaded Dir = %q, want absolute", got.Dir)
 	}

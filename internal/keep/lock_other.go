@@ -1,4 +1,4 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package keep
 
@@ -10,10 +10,14 @@ import (
 	"time"
 )
 
-// lockSettings takes the settings lock where there is no flock to take: whoever
-// creates the lock file exclusively holds it, and the rest spin until it goes.
-// A holder that died leaves the file behind — flock on unix releases itself, a
-// created file cannot — so a lock older than any update takes is taken over.
+// lockSettings takes the settings lock where there is neither flock (lock_unix.go) nor
+// LockFileEx (lock_windows.go): whoever creates the lock file exclusively holds it, and
+// the rest spin until it goes. A holder that died leaves the file behind — flock on
+// unix releases itself, a created file cannot — so a lock older than any update takes
+// is taken over.
+//
+// Windows is apart because this is not atomic there: for a moment after the file is
+// removed its name is still refused, and an update that met that moment failed.
 func lockSettings(state string) (func(), error) {
 	if err := os.MkdirAll(state, 0o700); err != nil {
 		return nil, err
@@ -24,10 +28,9 @@ func lockSettings(state string) (func(), error) {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 		if err == nil {
 			return func() {
-				// Close before removing: on Windows an open file cannot be
-				// deleted, and a lock file that survives its holder deadlocks
-				// every later waiter. The file existing is the lock, so while
-				// it stands nobody new can take it — no window opens here.
+				// Close before removing: where an open file cannot be deleted, removing it
+				// with the handle still open fails and the lock file left behind deadlocks
+				// every later waiter. While the file stands nobody new can take it.
 				f.Close() //nolint:errcheck
 				for range 50 {
 					if err := os.Remove(path); err == nil || errors.Is(err, fs.ErrNotExist) {

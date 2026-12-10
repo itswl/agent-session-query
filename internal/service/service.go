@@ -788,11 +788,14 @@ func removeFile(path string) error {
 	return nil
 }
 
-// said is a command as a person would type it.
+// said is a command as a person would type it. Only Windows' own commands are
+// quoted for PowerShell: launchctl/systemctl lines are typed in a POSIX shell on
+// the machines that run them, and quoted so wherever this host runs them (the
+// tests exercise every manager on every host).
 func said(name string, args ...string) string {
 	words := []string{name}
 	for _, a := range args {
-		if runtime.GOOS == "windows" {
+		if runtime.GOOS == "windows" && name == "schtasks" {
 			words = append(words, psWord(a))
 		} else {
 			words = append(words, app.ShellArg(a))

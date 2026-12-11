@@ -44,6 +44,7 @@ func setup(t *testing.T) (fixture.History, string) {
 	t.Setenv("ASQ_PATH", "")
 	t.Setenv("ASQ_INDEX", "")
 	t.Setenv("ASQ_PROXY_HEADER", "")
+	t.Setenv("ASQ_TRUSTED_PROXY", "")
 	t.Setenv("ASQ_STATE", t.TempDir()) // nothing a test does is kept beside the real thing
 	t.Setenv("ASQ_PORT", "0")          // doctor asks no server: one may be running here
 	t.Setenv("ASQ_TOKEN", "")
@@ -298,6 +299,7 @@ func TestWhatGoesWrong(t *testing.T) {
 		{[]string{"serve", "--host", "0.0.0.0"}, 2, "set a token"},
 		{[]string{"serve", "--proxy-header", "X-Real-IP: 10.0.0.1"}, 2, "takes the name of a header"},
 		{[]string{"serve", "--proxy-header", "X-Real-IP"}, 2, "a server without a token is not to be put behind one"},
+		{[]string{"serve", "--trusted-proxy", "192.168.215.1"}, 2, "say which one the proxy writes first"},
 	} {
 		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 		t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
@@ -347,6 +349,36 @@ func TestServeNamesTheProxyHeaderAsItWasGiven(t *testing.T) {
 		_, errs, code := asq(t, h, index, append([]string{"serve"}, tc.args...)...)
 		if code != 2 || !strings.Contains(errs, "asq serve: "+tc.want) {
 			t.Errorf("ASQ_PROXY_HEADER=%q asq serve %s: exit %d, stderr %q; want exit 2 saying %q", tc.env, strings.Join(tc.args, " "), code, errs, tc.want)
+		}
+	}
+}
+
+// A trusted proxy is refused by the name it was given under too — the flag, or the
+// variable a service's environment holds — and what the variable holds reaches the
+// server beside what the flag does.
+func TestServeNamesTheTrustedProxyAsItWasGiven(t *testing.T) {
+	h, index := setup(t)
+	t.Setenv("ASQ_TOKEN", "0123456789abcdef0123456789abcdef")
+	const noHeader = " names where a proxy connects from, and has nothing to believe without the header that names the caller: say which one the proxy writes first (--proxy-header X-Real-IP, or ASQ_PROXY_HEADER), or remove "
+	for _, tc := range []struct {
+		header string // ASQ_PROXY_HEADER
+		env    string // ASQ_TRUSTED_PROXY
+		args   []string
+		want   string
+	}{
+		{"X-Real-IP", "0.0.0.0/0", nil, "ASQ_TRUSTED_PROXY 0.0.0.0/0 would believe any device that can reach this server"},
+		{"X-Real-IP", "", []string{"--trusted-proxy", "::/0"}, "--trusted-proxy ::/0 would believe any device that can reach this server"},
+		{"X-Real-IP", "", []string{"--trusted-proxy", "192.168.215"}, `--trusted-proxy takes the address a proxy connects from, or a range of them (192.168.215.1, 172.18.0.0/16), not "192.168.215"`},
+		// Both given: the server is given both, and refuses what the variable held
+		{"X-Real-IP", "192.168.215.0/24, nope", []string{"--trusted-proxy", "10.0.0.0/8"}, `--trusted-proxy takes the address a proxy connects from, or a range of them (192.168.215.1, 172.18.0.0/16), not "nope"`},
+		{"", "192.168.215.1", nil, "ASQ_TRUSTED_PROXY" + noHeader + "ASQ_TRUSTED_PROXY\n"},
+		{"", "", []string{"--trusted-proxy", "192.168.215.1"}, "--trusted-proxy" + noHeader + "--trusted-proxy\n"},
+	} {
+		t.Setenv("ASQ_PROXY_HEADER", tc.header)
+		t.Setenv("ASQ_TRUSTED_PROXY", tc.env)
+		_, errs, code := asq(t, h, index, append([]string{"serve"}, tc.args...)...)
+		if code != 2 || !strings.Contains(errs, "asq serve: "+tc.want) {
+			t.Errorf("ASQ_PROXY_HEADER=%q ASQ_TRUSTED_PROXY=%q asq serve %s: exit %d, stderr %q; want exit 2 saying %q", tc.header, tc.env, strings.Join(tc.args, " "), code, errs, tc.want)
 		}
 	}
 }

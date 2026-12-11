@@ -103,6 +103,7 @@ func TestARecordIsNotPublishedByAccident(t *testing.T) {
 		"any origin, no token":       {Origins: []string{"*"}},
 		"a token someone could type": {Host: "0.0.0.0", Token: "hunter2"},
 		"a proxy in front, no token": {ProxyHeader: "X-Real-IP"},
+		"a proxy named, no token":    {Host: "0.0.0.0", TrustedProxies: []string{"192.168.215.1"}},
 	} {
 		if _, err := New(a, opts); err == nil {
 			t.Errorf("%s: the server started", name)
@@ -1111,6 +1112,73 @@ func TestGuessesAreChargedToWhoMadeThem(t *testing.T) {
 		}
 	})
 
+	t.Run("a proxy the owner named is believed from its network, and from nowhere else", func(t *testing.T) {
+		// In a container the proxy on the host connects from the bridge's address, which
+		// is nobody's loopback. The owner says whose it is (--trusted-proxy), and the
+		// header is taken from there as from this machine: each caller it names has an
+		// allowance of its own, all of them draw on the proxy's, and it shuts to
+		// newcomers once that is spent
+		s, _, _ := build(t, Options{Host: "0.0.0.0", Token: token, ProxyHeader: "X-Real-IP",
+			TrustedProxies: []string{"192.168.215.1", "fd00::/8"}})
+		const bridge, beside, lan = "192.168.215.1:40000", "192.168.215.2:40000", "192.168.1.30:40000"
+		for _, proxy := range []string{bridge, "[fdab::1]:40000"} {
+			for i := range proxyMax {
+				if c := code(s, proxy, wrong, map[string]string{"X-Real-IP": fmt.Sprintf("203.0.113.%d", i+1)}); c != http.StatusUnauthorized {
+					t.Fatalf("guess %d through the proxy at %s = %d", i+1, proxy, c)
+				}
+			}
+			rec := ask(s, proxy, right, map[string]string{"X-Real-IP": "203.0.113.250"})
+			if rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), "through this proxy") {
+				t.Errorf("a newcomer through the proxy at %s, once its allowance is spent = %d %s", proxy, rec.Code, rec.Body)
+			}
+		}
+		// The log names the proxy by its address, as the limit counts it
+		var said bytes.Buffer
+		s, _, _ = build(t, Options{Host: "0.0.0.0", Token: token, ProxyHeader: "X-Real-IP", Log: &said,
+			TrustedProxies: []string{"192.168.215.1"}})
+		code(s, bridge, wrong, map[string]string{"X-Real-IP": "203.0.113.9"})
+		if !strings.Contains(said.String(), `a wrong token from "named 203.0.113.9 via 192.168.215.1"`) {
+			t.Errorf("the log:\n%s", said.String())
+		}
+		// Nobody else is the owner's proxy for being near one, or near asq: from any
+		// other address the header is a caller describing itself
+		naming := func(i int) map[string]string {
+			return map[string]string{"X-Real-IP": fmt.Sprintf("198.51.100.%d", i+1)}
+		}
+		for _, peer := range []string{beside, lan, "10.1.2.3:40000", "[2001:db8::1]:40000"} {
+			spend(t, s, peer, naming)
+			if c := code(s, peer, wrong, naming(proxyMax)); c != http.StatusTooManyRequests {
+				t.Errorf("%s, not named, bought a new allowance with the header (%d)", peer, c)
+			}
+		}
+		// Without the owner's word the same proxy is not believed
+		plain, _, _ := build(t, Options{Host: "0.0.0.0", Token: token, ProxyHeader: "X-Real-IP"})
+		spend(t, plain, bridge, naming)
+		if c := code(plain, bridge, wrong, naming(proxyMax)); c != http.StatusTooManyRequests {
+			t.Errorf("unnamed, the bridge's header bought a new allowance (%d)", c)
+		}
+	})
+
+	t.Run("a proxy is named by an address, a range, or either written as an IPv6 one", func(t *testing.T) {
+		const bridge = "192.168.215.1:40000"
+		naming := func(i int) map[string]string { return map[string]string{"X-Real-IP": fmt.Sprintf("203.0.113.%d", i+1)} }
+		for name, trusted := range map[string][]string{
+			"an address":                 {"192.168.215.1"},
+			"a range":                    {"192.168.215.0/24"},
+			"a range with its host bits": {"192.168.215.7/24"},
+			"an address written as IPv6": {"::ffff:192.168.215.1"},
+			"a range written as IPv6":    {"::ffff:192.168.215.0/120"},
+			"among others":               {"10.0.0.0/8", "fd00::/8", "192.168.215.0/24"},
+		} {
+			s, _, _ := build(t, Options{Host: "0.0.0.0", Token: token, ProxyHeader: "X-Real-IP", TrustedProxies: trusted})
+			spend(t, s, bridge, naming)
+			// The eleventh caller of its own: believed, for the relayed allowance of ten is spent
+			if c := code(s, bridge, wrong, naming(attemptsMax)); c != http.StatusUnauthorized {
+				t.Errorf("%s: the header is not believed (%d)", name, c)
+			}
+		}
+	})
+
 	t.Run("an IPv6 caller is its /64", func(t *testing.T) {
 		s, _, _ := build(t, Options{Host: "::", Token: token})
 		for i := range attemptsMax {
@@ -1177,6 +1245,48 @@ func TestGuessesAreChargedToWhoMadeThem(t *testing.T) {
 
 	if _, err := New(nil, Options{Token: token, ProxyHeader: "X-Real-IP: 1.2.3.4"}); err == nil {
 		t.Error("a proxy header that is no header name was accepted")
+	}
+}
+
+// A proxy the owner names is named by where it connects from, and by nothing else: an
+// address that is none names a proxy and believes none, and a range that is every
+// address would have the word of whoever can reach the port believed. A refusal names
+// the setting as it was given.
+func TestATrustedProxyIsNamedByItsAddress(t *testing.T) {
+	const takes = " takes the address a proxy connects from, or a range of them (192.168.215.1, 172.18.0.0/16), not "
+	for name, tc := range map[string]struct {
+		trusted []string
+		setting string // how it was given; empty is the flag
+		want    string
+	}{
+		"no address":                       {[]string{"192.168.215"}, "", "--trusted-proxy" + takes + `"192.168.215"`},
+		"an address with a port":           {[]string{"192.168.215.1:7717"}, "", "--trusted-proxy" + takes + `"192.168.215.1:7717"`},
+		"a name":                           {[]string{"proxy.lan"}, "", "--trusted-proxy" + takes + `"proxy.lan"`},
+		"the unspecified address":          {[]string{"0.0.0.0"}, "", "--trusted-proxy" + takes + `"0.0.0.0"`},
+		"a multicast range":                {[]string{"224.0.0.0/4"}, "", "--trusted-proxy" + takes + `"224.0.0.0/4"`},
+		"every address":                    {[]string{"192.168.215.0/24", "0.0.0.0/0"}, "", "--trusted-proxy 0.0.0.0/0 would believe any device"},
+		"every address, as IPv6":           {[]string{"::/0"}, "", "--trusted-proxy ::/0 would believe any device"},
+		"every address, written as IPv6":   {[]string{"::ffff:0:0/96"}, "", "--trusted-proxy 0.0.0.0/0 would believe any device"},
+		"every IPv4 address, by few bits":  {[]string{"::ffff:192.168.215.0/80"}, "", "--trusted-proxy 0.0.0.0/0 would believe any device"},
+		"no address, from the variable":    {[]string{"192.168.215"}, "ASQ_TRUSTED_PROXY", "ASQ_TRUSTED_PROXY" + takes + `"192.168.215"`},
+		"every address, from the variable": {[]string{"0.0.0.0/0"}, "ASQ_TRUSTED_PROXY", "ASQ_TRUSTED_PROXY 0.0.0.0/0 would believe any device"},
+	} {
+		opts := Options{Token: token, ProxyHeader: "X-Real-IP", TrustedProxies: tc.trusted, TrustedProxySetting: tc.setting}
+		if _, err := New(nil, opts); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v; want a refusal saying %q", name, err, tc.want)
+		}
+	}
+	for name, opts := range map[string]Options{
+		"with no header named": {Token: token, TrustedProxies: []string{"192.168.215.1"}},
+		"with no token":        {TrustedProxies: []string{"192.168.215.1"}},
+	} {
+		if _, err := New(nil, opts); err == nil || !strings.Contains(err.Error(), "say which one the proxy writes first") {
+			t.Errorf("%s: %v; want a refusal to name the header first", name, err)
+		}
+	}
+	opts := Options{TrustedProxies: []string{"192.168.215.1"}, TrustedProxySetting: "ASQ_TRUSTED_PROXY"}
+	if _, err := New(nil, opts); err == nil || !strings.HasPrefix(err.Error(), "ASQ_TRUSTED_PROXY names where a proxy connects from") {
+		t.Errorf("without a header, a refusal names the setting as given: %v", err)
 	}
 }
 

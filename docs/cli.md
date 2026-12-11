@@ -360,6 +360,7 @@ clock of the machine `asq` runs on — `Since Mon 2026-11-23 00:00 +08:00` — w
 | `--token` | what every caller must hold. Prefer `ASQ_TOKEN`: a flag shows in the process list |
 | `--cors-origin URL` | another origin whose pages may call the API (repeatable; `ASQ_CORS_ORIGIN`) |
 | `--proxy-header NAME` | behind a proxy: the header in which it names the caller, so that wrong tokens are counted per caller; declaring the proxy is also what lets its `X-Forwarded-Proto: https` mark the page's cookie `Secure` (`ASQ_PROXY_HEADER`). Takes a token: without one, `asq serve` does not start. See [Deploying](deploy.md#who-may-ask) |
+| `--trusted-proxy ADDR` | a proxy that connects from anywhere but this machine — a container's bridge, another host: its address, or a network in CIDR form that holds it, from which `--proxy-header` is believed too (repeatable; `ASQ_TRUSTED_PROXY`, comma-separated). Takes `--proxy-header`; `0.0.0.0/0` is refused |
 | `--open` | open the page in the browser |
 | `--page-dir DIR` | serve the page from a directory, re-read on every request — for working on it |
 
@@ -369,7 +370,8 @@ runs.
 **`asq service install | status | uninstall`** — keeps `asq serve` running under the system's
 service manager: a LaunchAgent under launchd, a user unit under systemd, a task at logon in Task
 Scheduler. `install` writes its definition — this binary by its full path, then `serve` with
-the `--host`, `--port`, `--proxy-header`, `--cors-origin`, `--index`, `--only` and `--path` given,
+the `--host`, `--port`, `--proxy-header`, `--trusted-proxy`, `--cors-origin`, `--index`, `--only`
+and `--path` given,
 and the variables `asq` reads as this shell has them (a task has the user's environment instead,
 and install names those it gets only from there) — has the manager start it, and waits for it
 to answer; it exits 1 when it does not, under launchd quoting what the server logged. Installed

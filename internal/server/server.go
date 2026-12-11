@@ -34,6 +34,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"path"
 	"regexp"
 	"sort"
@@ -74,6 +75,16 @@ type Options struct {
 	// ProxyHeaderSetting is how ProxyHeader was given — "--proxy-header", or
 	// "ASQ_PROXY_HEADER" — so that a refusal of it names what to change. Empty is the flag.
 	ProxyHeaderSetting string
+	// TrustedProxies are the addresses, or the ranges of them, a proxy in front connects
+	// from when it is not on this machine — a container's bridge, another host — each an
+	// address or a network in CIDR form. From there too what ProxyHeader says is
+	// believed (see caller), and nothing else changes: the token is still what lets a
+	// caller in. Every device in a network named can then say who is calling, so a
+	// network should be as narrow as the proxy allows.
+	TrustedProxies []string
+	// TrustedProxySetting is how TrustedProxies was given — "--trusted-proxy", or
+	// "ASQ_TRUSTED_PROXY" — so that a refusal of it names what to change. Empty is the flag.
+	TrustedProxySetting string
 	// Log receives one line per request that failed, what the server has to say, and
 	// what its guards did (see door).
 	Log io.Writer
@@ -92,6 +103,7 @@ type Server struct {
 	epoch    atomic.Uint64
 	epochMu  sync.Mutex // serialises bumping and persisting the epoch
 	attempts limiter
+	trusted  []netip.Prefix // the networks a proxy connects from that are the owner's word (see trustedProxy)
 	// keepsKnown says the state directory keeps the callers known (see keepKnown)
 	keepsKnown bool
 	keepMu     sync.Mutex
@@ -157,7 +169,11 @@ func New(a *app.App, opts Options) (*Server, error) {
 	if opts.Token == "" && opts.ProxyHeader != "" {
 		return nil, fmt.Errorf("%s is for a server behind a proxy, and a server without a token is not to be put behind one: set a token (--token, or ASQ_TOKEN), or remove %s", setting, setting)
 	}
-	s := &Server{app: a, opts: opts, mcp: mcp.New(a, opts.Log), assets: map[string]asset{}, program: app.Program}
+	trusted, err := trustedProxies(cmp.Or(opts.TrustedProxySetting, "--trusted-proxy"), opts.TrustedProxies, opts.ProxyHeader == "")
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{app: a, opts: opts, mcp: mcp.New(a, opts.Log), assets: map[string]asset{}, trusted: trusted, program: app.Program}
 	s.door.out, s.door.began = opts.Log, time.Now()
 	// The MCP endpoint answers as the rest of the API does: from the index the watcher
 	// keeps, without waiting for a read that is only following the stores
@@ -178,6 +194,49 @@ func New(a *app.App, opts Options) (*Server, error) {
 	}
 	s.routes()
 	return s, nil
+}
+
+// trustedProxies is what Options.TrustedProxies named, each a network a connection
+// can be tested against. setting names the option as it was given, for a refusal to
+// say. A proxy connects from somewhere particular, so a range that is every address
+// is refused — it would have the word of any device that can reach the port believed,
+// which is what caller's rule stands against — and so is an address no connection
+// comes from, which would name a proxy and believe none.
+func trustedProxies(setting string, given []string, noHeader bool) ([]netip.Prefix, error) {
+	if len(given) == 0 {
+		return nil, nil
+	}
+	if noHeader {
+		return nil, fmt.Errorf("%s names where a proxy connects from, and has nothing to believe without the header that names the caller: say which one the proxy writes first (--proxy-header X-Real-IP, or ASQ_PROXY_HEADER), or remove %s", setting, setting)
+	}
+	notAnAddress := func(g string) error {
+		return fmt.Errorf("%s takes the address a proxy connects from, or a range of them (192.168.215.1, 172.18.0.0/16), not %q", setting, g)
+	}
+	var trusted []netip.Prefix
+	for _, g := range given {
+		p, err := netip.ParsePrefix(g)
+		if err != nil {
+			a, aerr := netip.ParseAddr(g)
+			if aerr != nil {
+				return nil, notAnAddress(g)
+			}
+			p = netip.PrefixFrom(a, a.BitLen())
+		}
+		// An IPv4 address written as an IPv6 one is the address it holds: the address a
+		// connection names it by
+		if a := p.Addr(); a.Is4In6() {
+			p = netip.PrefixFrom(a.Unmap(), max(p.Bits()-96, 0))
+		}
+		p = p.Masked()
+		if p.Bits() == 0 {
+			return nil, fmt.Errorf("%s %s would believe any device that can reach this server, and the limit stands against exactly that: name the network the proxy connects from", setting, p)
+		}
+		if p.Addr().IsUnspecified() || p.Addr().IsMulticast() {
+			return nil, notAnAddress(g)
+		}
+		trusted = append(trusted, p)
+	}
+	return trusted, nil
 }
 
 // headerName reports whether s could name a header, or names none.

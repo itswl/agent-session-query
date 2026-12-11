@@ -82,12 +82,18 @@ whom the limit shuts out:
 To count the callers behind a proxy one by one, say which header names them:
 `--proxy-header CF-Connecting-IP` behind Cloudflare, `X-Real-IP` behind the nginx below. The
 header is believed only on a connection from this machine — its loopback address, or a link-local
-one — which is where a proxy of yours connects from when it runs beside `asq`, and only the last
-address in it, the one your proxy wrote. From a private address it is not believed, a container's
-bridge included ([in a container](#in-a-container)): there the proxy's callers are counted as one,
-as if no header were named. Name a header your proxy *sets*: one it merely passes on is the
-caller's own word. `X-Forwarded-For` is right only behind a proxy that appends to it — nginx with
-`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for`, not as configured below.
+one — which is where a proxy of yours connects from when it runs beside `asq`, or from a network
+you name as the proxy's, and only the last address in it, the one your proxy wrote. A proxy that
+connects from anywhere else — in a container, from the bridge's address
+([in a container](#in-a-container)); from another machine — is named with `--trusted-proxy`: the
+address it connects from, or a network in CIDR form that holds it (repeatable; `ASQ_TRUSTED_PROXY`,
+comma-separated). From there too the header is believed. Every device in a network named can then
+say who is calling, so name the proxy's address, or as narrow a network as holds it;
+`0.0.0.0/0` is refused. From an address that is neither, the header is not believed: there the
+proxy's callers are counted as one, as if no header were named. Name a header your proxy *sets*:
+one it merely passes on is the caller's own word. `X-Forwarded-For` is right only behind a proxy
+that appends to it — nginx with `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for`,
+not as configured below.
 
 Whatever the header says, every caller it names draws on one more allowance as well, the
 proxy's: ten callers' worth of wrong tokens a minute, together. A caller who can choose what the
@@ -115,8 +121,10 @@ comes through it cannot be told from this machine's own.
 is a line in the server's log — its standard error: `journalctl --user -u asq` under systemd, the
 `StandardErrorPath` file under launchd, `docker logs` in a container — with the time, and the
 caller as the limit above counts it: `local`, `local browser`, `203.0.113.9`,
-`198.51.100.7 relayed`, `named 203.0.113.9 via local`. Never a token, right or wrong, nor the
-cookie. Without a token, each request refused for coming through a proxy is a line too.
+`198.51.100.7 relayed`, `named 203.0.113.9 via local` — the `via` is the proxy's address when it
+connects from anywhere but this machine, `named 203.0.113.9 via 192.168.215.1`. Never a token,
+right or wrong, nor the cookie. Without a token, each request refused for coming through a proxy
+is a line too.
 
 ```
 2026-11-18T15:04:05+01:00 a wrong token from "named 203.0.113.9 via local", in an Authorization header
@@ -344,9 +352,12 @@ docker run -d --name asq -p 127.0.0.1:7717:7717 \
 - **A proxy in front of it does not connect from loopback.** The port is published on the host,
   but inside the container the connection comes from the bridge's address. The cookie is still
   marked `Secure` when the proxy sends `X-Forwarded-Proto: https` and `--proxy-header` is given.
-  The header that names the caller is not believed from there, so to the limit the proxy's
-  callers are one caller; to have it believed, run the proxy in the container's own network,
-  where it connects from loopback (`--network container:asq`).
+  The header that names the caller is not believed from there unless the address is named as the
+  proxy's: `--trusted-proxy 192.168.215.1` (`ASQ_TRUSTED_PROXY`), the address itself or as narrow
+  a network as holds it. The log names the address while it is not believed —
+  `192.168.215.1 relayed` — and names each caller once it is. Without it, to the limit the
+  proxy's callers are one caller. A proxy in the container's own network needs none of this:
+  there it connects from loopback (`--network container:asq`).
 - **Mount stores read-only, and only the sessions.** Inside, the home directory is `/root`, so
   each store mounts where its CLI keeps it under the home directory. Mount `~/.codex/sessions`,
   not `~/.codex`: beside the sessions sit the CLI's credentials. Codex keeps the names threads

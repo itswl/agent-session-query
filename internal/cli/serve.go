@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	goio "io"
 	"net"
@@ -31,6 +30,8 @@ func cmdServe(ctx context.Context, args []string, io *streams) error {
 	var origins multi
 	c.fs.Var(&origins, "cors-origin", "another origin whose pages may call the API (repeatable; ASQ_CORS_ORIGIN, comma-separated)")
 	proxyHeader := c.fs.String("proxy-header", os.Getenv("ASQ_PROXY_HEADER"), "the header in which a proxy in front names the caller, so that wrong tokens are counted per caller (ASQ_PROXY_HEADER; takes a token): CF-Connecting-IP behind Cloudflare, X-Real-IP behind nginx")
+	var trustedProxies multi
+	c.fs.Var(&trustedProxies, "trusted-proxy", "the address a proxy connects from, or its network, when that is not this machine — a container's bridge, another host: from there too --proxy-header is believed (repeatable; ASQ_TRUSTED_PROXY, comma-separated)")
 	open := c.fs.Bool("open", false, "open the page in the browser once it is up")
 	pageDir := c.fs.String("page-dir", "", "serve the page from this directory, read afresh on every request (for working on it)")
 	if _, err := c.parse(args); err != nil {
@@ -44,6 +45,11 @@ func cmdServe(ctx context.Context, args []string, io *streams) error {
 			origins = append(origins, o)
 		}
 	}
+	for _, p := range strings.Split(os.Getenv("ASQ_TRUSTED_PROXY"), ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			trustedProxies = append(trustedProxies, p)
+		}
+	}
 	cfg, err := c.config()
 	if err != nil {
 		return usageError{err}
@@ -55,16 +61,17 @@ func cmdServe(ctx context.Context, args []string, io *streams) error {
 	}
 	defer a.Close()
 
-	// What the server refuses of the proxy header names it the way it was given: the flag,
-	// or the variable the flag defaults to
-	proxySetting := "ASQ_PROXY_HEADER"
-	c.fs.Visit(func(f *flag.Flag) {
-		if f.Name == "proxy-header" {
-			proxySetting = "--proxy-header"
+	// What the server refuses of the proxy settings names them the way they were given:
+	// the flag when it was, else the variable a service's environment holds
+	given := func(name, variable string) string {
+		if named(c.fs, name) {
+			return "--" + name
 		}
-	})
+		return variable
+	}
 	opts := server.Options{Host: *host, Port: *port, Token: *token, Origins: origins, Page: web.Files, Log: io.err,
-		State: app.StateDir(), ProxyHeader: *proxyHeader, ProxyHeaderSetting: proxySetting}
+		State: app.StateDir(), ProxyHeader: *proxyHeader, ProxyHeaderSetting: given("proxy-header", "ASQ_PROXY_HEADER"),
+		TrustedProxies: trustedProxies, TrustedProxySetting: given("trusted-proxy", "ASQ_TRUSTED_PROXY")}
 	if *pageDir != "" {
 		opts.Page, opts.Live = os.DirFS(*pageDir), true
 		// Said once, where it is asked for: a live directory is read on every request,
@@ -83,6 +90,9 @@ func cmdServe(ctx context.Context, args []string, io *streams) error {
 			guard = "token required"
 			if *proxyHeader != "" {
 				guard += ", callers named by " + *proxyHeader
+				if len(trustedProxies) > 0 {
+					guard += ", believed also from " + strings.Join(trustedProxies, ", ")
+				}
 			}
 		}
 		fmt.Fprintf(io.err, "asq %s · %s · %s\n", app.Version, url, guard)

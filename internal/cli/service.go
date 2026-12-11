@@ -31,6 +31,8 @@ func cmdService(ctx context.Context, args []string, io *streams) error {
 	host := c.fs.String("host", "", "install: the address it listens on (default ASQ_HOST, or 127.0.0.1); anything but loopback needs ASQ_TOKEN")
 	port := c.fs.Int("port", 0, "install: the port it listens on (default ASQ_PORT, or 7717)")
 	proxyHeader := c.fs.String("proxy-header", "", "install: the header in which a proxy in front names the caller (takes ASQ_TOKEN)")
+	var trustedProxies multi
+	c.fs.Var(&trustedProxies, "trusted-proxy", "install: the address a proxy connects from, or its network, when that is not this machine (repeatable; takes --proxy-header)")
 	var origins multi
 	c.fs.Var(&origins, "cors-origin", "install: another origin whose pages may call the API (repeatable)")
 	force := c.fs.Bool("force", false, "install: replace a service for asq that asq did not write; uninstall: remove one")
@@ -112,6 +114,9 @@ func cmdService(ctx context.Context, args []string, io *streams) error {
 		flagArg("port", strconv.Itoa(*port))
 	}
 	flagArg("proxy-header", *proxyHeader)
+	for _, p := range trustedProxies {
+		flagArg("trusted-proxy", p)
+	}
 	for _, o := range origins {
 		flagArg("cors-origin", o)
 	}
@@ -142,6 +147,9 @@ func cmdService(ctx context.Context, args []string, io *streams) error {
 	listen := cmp.Or(*host, os.Getenv("ASQ_HOST"), "127.0.0.1")
 	if os.Getenv("ASQ_TOKEN") == "" && !server.IsLoopback(listen) {
 		return usagef("listening on %s needs a token, and asq serve would refuse to start without one: set ASQ_TOKEN in this shell — install writes it into the service's definition, its owner's alone", listen)
+	}
+	if len(trustedProxies) > 0 && cmp.Or(*proxyHeader, os.Getenv("ASQ_PROXY_HEADER")) == "" {
+		return usagef("--trusted-proxy names where a proxy connects from, and asq serve would refuse it without the header that names the caller: give --proxy-header too")
 	}
 
 	if *dryRun {
@@ -273,7 +281,7 @@ func thisBinary() string {
 // report's days are counted in, and each CLI's own for moving its store — which a service
 // does not get from a shell.
 func serviceEnv(getenv func(string) string) []service.Var {
-	names := []string{"ASQ_HOST", "ASQ_PORT", "ASQ_TOKEN", "ASQ_CORS_ORIGIN", "ASQ_PROXY_HEADER",
+	names := []string{"ASQ_HOST", "ASQ_PORT", "ASQ_TOKEN", "ASQ_CORS_ORIGIN", "ASQ_PROXY_HEADER", "ASQ_TRUSTED_PROXY",
 		"ASQ_INDEX", "ASQ_STATE", "ASQ_ONLY", "ASQ_PATH",
 		"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "TZ"}
 	// Which variables a CLI's store moves by is the adapter's to know: it is asked

@@ -46,7 +46,7 @@ func (f *userSystemd) run(name string, args ...string) ([]byte, error) {
 func withSystemd(t *testing.T) *userSystemd {
 	t.Helper()
 	home := t.TempDir()
-	for _, name := range []string{"ASQ_HOST", "ASQ_PORT", "ASQ_TOKEN", "ASQ_ONLY", "ASQ_PATH", "ASQ_PROXY_HEADER", "ASQ_CORS_ORIGIN", "CODEX_HOME"} {
+	for _, name := range []string{"ASQ_HOST", "ASQ_PORT", "ASQ_TOKEN", "ASQ_ONLY", "ASQ_PATH", "ASQ_PROXY_HEADER", "ASQ_TRUSTED_PROXY", "ASQ_CORS_ORIGIN", "CODEX_HOME"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("ASQ_INDEX", filepath.Join(home, "cache", "asq", "index.db"))
@@ -78,11 +78,13 @@ func TestServiceInstallsWhatServeHereWouldServe(t *testing.T) {
 	rel := filepath.Join("some", "store")
 	abs, _ := filepath.Abs(rel)
 
-	out, errs, code := runAsq("service", "install", "--port", "7920", "--only", "claude,codex", "--path", "claude@box="+rel)
+	out, errs, code := runAsq("service", "install", "--port", "7920", "--only", "claude,codex", "--path", "claude@box="+rel,
+		"--proxy-header", "X-Real-IP", "--trusted-proxy", "192.168.215.0/24", "--trusted-proxy", "10.0.0.0/8")
 	if code != 0 {
 		t.Fatalf("exit %d\n%s%s", code, out, errs)
 	}
-	for _, want := range []string{"systemd: wrote " + f.unit, "  runs     ", " serve --port 7920 --only ",
+	for _, want := range []string{"systemd: wrote " + f.unit, "  runs     ",
+		" serve --port 7920 --proxy-header X-Real-IP --trusted-proxy 192.168.215.0/24 --trusted-proxy 10.0.0.0/8 --only ",
 		"  with     ASQ_TOKEN, ", "CODEX_HOME", "  ran      systemctl --user restart asq.service", "  answers  http://127.0.0.1:7920", "  log      journalctl --user -u asq"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("lacks %q:\n%s", want, out)
@@ -107,7 +109,8 @@ func TestServiceInstallsWhatServeHereWouldServe(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &st); code != 0 || err != nil {
 		t.Fatalf("exit %d %v\n%s", code, err, out)
 	}
-	want := []string{thisBinary(), "serve", "--port", "7920", "--only", "claude,codex", "--path", "claude@box=" + abs}
+	want := []string{thisBinary(), "serve", "--port", "7920", "--proxy-header", "X-Real-IP", "--trusted-proxy", "192.168.215.0/24", "--trusted-proxy", "10.0.0.0/8",
+		"--only", "claude,codex", "--path", "claude@box=" + abs}
 	if !st.SetUp || !st.Ours || !st.Answers || st.State != "active (running)" || st.PID != 7 || !reflect.DeepEqual(st.Command, want) {
 		t.Errorf("status %+v\nwant command %q", st, want)
 	}
@@ -202,6 +205,19 @@ func TestServiceDryRunWritesAndRunsNothing(t *testing.T) {
 	if _, err := os.Stat(f.unit); err == nil {
 		t.Error("a dry run wrote the unit")
 	}
+	// A proxy's network given here is written into the command; one in the variable,
+	// into the environment the service is given (a plan shows neither setting's value)
+	t.Setenv("ASQ_PROXY_HEADER", "X-Real-IP")
+	t.Setenv("ASQ_TRUSTED_PROXY", "fd00::/8")
+	out, errs, code = runAsq("service", "install", "--dry-run", "--trusted-proxy", "192.168.215.0/24")
+	if code != 0 {
+		t.Fatalf("exit %d %s", code, errs)
+	}
+	for _, want := range []string{"serve --trusted-proxy 192.168.215.0/24", "Environment=ASQ_TRUSTED_PROXY=", "Environment=ASQ_PROXY_HEADER="} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
 	out, _, _ = runAsq("service", "install", "--dry-run", "--json")
 	var p service.Plan
 	if err := json.Unmarshal([]byte(out), &p); err != nil || p.Manager != "systemd" || p.Definition != f.unit || len(p.Commands) != 2 {
@@ -222,6 +238,7 @@ func TestServiceRefuses(t *testing.T) {
 		{[]string{"service", "uninstall", "--only", "claude"}, 2, "--only is for asq service install"},
 		{[]string{"service", "status", "--force"}, 2, "--force is for asq service install and uninstall"},
 		{[]string{"service", "install", "--host", "0.0.0.0"}, 2, "listening on 0.0.0.0 needs a token"},
+		{[]string{"service", "install", "--trusted-proxy", "192.168.215.0/24"}, 2, "--trusted-proxy names where a proxy connects from"},
 		{[]string{"service", "install", "--only", "nosuchcli"}, 2, "unknown source"},
 	} {
 		out, errs, code := runAsq(tc.args...)
@@ -251,7 +268,7 @@ func TestServiceThatDoesNotAnswerIsAFailure(t *testing.T) {
 
 func TestServiceEnvIsWhatAsqReads(t *testing.T) {
 	set := map[string]string{
-		"ASQ_TOKEN": "t", "ASQ_INDEX": "/i", "CLAUDE_CONFIG_DIR": "/c", "CODEX_HOME": "/x", "OPENCODE_DB": "/o.db",
+		"ASQ_TOKEN": "t", "ASQ_INDEX": "/i", "ASQ_TRUSTED_PROXY": "192.168.215.0/24", "CLAUDE_CONFIG_DIR": "/c", "CODEX_HOME": "/x", "OPENCODE_DB": "/o.db",
 		"XDG_DATA_HOME": "/d", "PI_CODING_AGENT_SESSION_DIR": "/p", "TZ": "Europe/Berlin", "PATH": "/bin", "SECRET_OTHER": "s",
 	}
 	var got []string
@@ -262,7 +279,7 @@ func TestServiceEnvIsWhatAsqReads(t *testing.T) {
 		got = append(got, v.Name)
 	}
 	slices.Sort(got)
-	want := []string{"ASQ_INDEX", "ASQ_TOKEN", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_DB", "PI_CODING_AGENT_SESSION_DIR", "TZ", "XDG_DATA_HOME"}
+	want := []string{"ASQ_INDEX", "ASQ_TOKEN", "ASQ_TRUSTED_PROXY", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_DB", "PI_CODING_AGENT_SESSION_DIR", "TZ", "XDG_DATA_HOME"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("%q, want %q", got, want)
 	}

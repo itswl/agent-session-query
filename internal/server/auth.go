@@ -598,10 +598,12 @@ func (s *Server) relayed(r *http.Request) bool {
 //
 // What a forwarding header says is believed only when it is the header
 // Options.ProxyHeader names, on a connection from this machine (loopback, or
-// link-local — where a proxy of the owner's connects from; a private address is a
-// network of strangers' devices as readily as the owner's, and believing it would let
-// any of them spend a fresh allowance per invented caller) — and only the last
-// address in it, the one the nearest proxy wrote.
+// link-local — where a proxy of the owner's connects from), or from a network the
+// owner named as the proxy's (Options.TrustedProxies; see trustedProxy). Every other
+// address — a private one, a container's bridge — is a network of strangers' devices
+// as readily as the owner's, and believing it would let any of them spend a fresh
+// allowance per invented caller. And only the last address in it is believed, the one
+// the nearest proxy wrote.
 func (s *Server) caller(r *http.Request) allowance {
 	peer, ok := addrOf(r.RemoteAddr)
 	if !ok {
@@ -619,7 +621,7 @@ func (s *Server) caller(r *http.Request) allowance {
 		}
 		return allowance{key: network(peer), kind: "direct"}
 	}
-	if header != "" && (local || peer.IsLinkLocalUnicast()) {
+	if header != "" && (local || peer.IsLinkLocalUnicast() || s.trustedProxy(peer)) {
 		if said, ok := lastAddr(r.Header.Values(header)); ok {
 			via := network(peer)
 			if local {
@@ -632,6 +634,20 @@ func (s *Server) caller(r *http.Request) allowance {
 		return allowance{key: "local relayed"}
 	}
 	return allowance{key: network(peer) + " relayed", kind: "relayed"}
+}
+
+// trustedProxy reports whether the connection comes from a network the owner named as
+// a proxy's (Options.TrustedProxies): from there too the proxy is taken at its word. It
+// is counted by its address, as one on link-local is, and every address in a network
+// named is a proxy of its own — so a network should be as narrow as the proxy allows,
+// for each device in it can then name callers.
+func (s *Server) trustedProxy(peer netip.Addr) bool {
+	for _, p := range s.trusted {
+		if p.Contains(peer) {
+			return true
+		}
+	}
+	return false
 }
 
 // fromBrowser reports whether a request carries what a browser adds to every request it

@@ -81,10 +81,12 @@ whom the limit shuts out:
 
 To count the callers behind a proxy one by one, say which header names them:
 `--proxy-header CF-Connecting-IP` behind Cloudflare, `X-Real-IP` behind the nginx below. The
-header is believed only on a connection from this machine or a private network, which is where a
-proxy of yours connects from, and only the last address in it, the one your proxy wrote. Name a
-header your proxy *sets*: one it merely passes on is the caller's own word. `X-Forwarded-For`
-is right only behind a proxy that appends to it — nginx with
+header is believed only on a connection from this machine — its loopback address, or a link-local
+one — which is where a proxy of yours connects from when it runs beside `asq`, and only the last
+address in it, the one your proxy wrote. From a private address it is not believed, a container's
+bridge included ([in a container](#in-a-container)): there the proxy's callers are counted as one,
+as if no header were named. Name a header your proxy *sets*: one it merely passes on is the
+caller's own word. `X-Forwarded-For` is right only behind a proxy that appends to it — nginx with
 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for`, not as configured below.
 
 Whatever the header says, every caller it names draws on one more allowance as well, the
@@ -144,6 +146,12 @@ location / {
     proxy_read_timeout 1h;
 }
 ```
+
+The page's cookie is marked `Secure` when the browser came over TLS. `asq` itself speaks plain
+HTTP, so behind a proxy it is `X-Forwarded-Proto: https` that says so — believed once a proxy is
+declared with `--proxy-header`, from wherever that proxy connects, a container's bridge included.
+Over plain HTTP the cookie goes without the mark: some browsers refuse a `Secure` cookie there,
+and there is nothing on that connection for it to protect.
 
 **Other origins.** A page served from somewhere else may call the API only if its origin is
 listed: `--cors-origin https://dash.example` (repeatable, or `ASQ_CORS_ORIGIN`). Such a page
@@ -333,6 +341,12 @@ docker run -d --name asq -p 127.0.0.1:7717:7717 \
 
 - **A token is required.** A container listens on all of its interfaces, and `asq` refuses to do
   that without one: the container exits at once with the reason in `docker logs`.
+- **A proxy in front of it does not connect from loopback.** The port is published on the host,
+  but inside the container the connection comes from the bridge's address. The cookie is still
+  marked `Secure` when the proxy sends `X-Forwarded-Proto: https` and `--proxy-header` is given.
+  The header that names the caller is not believed from there, so to the limit the proxy's
+  callers are one caller; to have it believed, run the proxy in the container's own network,
+  where it connects from loopback (`--network container:asq`).
 - **Mount stores read-only, and only the sessions.** Inside, the home directory is `/root`, so
   each store mounts where its CLI keeps it under the home directory. Mount `~/.codex/sessions`,
   not `~/.codex`: beside the sessions sit the CLI's credentials. Codex keeps the names threads

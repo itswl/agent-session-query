@@ -908,19 +908,16 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 // isHTTPS reports whether the browser reached this server over TLS, here or at a proxy
 // in front. Only the cookie's Secure attribute hangs on the answer. A forwarded proto
-// is believed only from a proxy this server was told to believe (Options.ProxyHeader
-// set) connecting from this machine or link-locally (see caller): a direct caller's
-// say-so is not a proxy's, and believing it would let any caller dictate the cookies
-// a browser will keep.
+// is believed only once a proxy is declared (Options.ProxyHeader set), and then from
+// wherever the proxy connects — this machine, a container's bridge, another host — for
+// the address is not weighed here as it is in caller: a header there buys an allowance,
+// and here a caller that says https unasked gets no more than a cookie of its own
+// marked Secure, the stricter keep.
 func (s *Server) isHTTPS(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
-	if s.opts.ProxyHeader == "" || !strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-		return false
-	}
-	peer, ok := addrOf(r.RemoteAddr)
-	return ok && (peer.IsLoopback() || peer.IsLinkLocalUnicast())
+	return s.opts.ProxyHeader != "" && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
 func tooMany(w http.ResponseWriter, r *http.Request, wait time.Duration, whose string) {

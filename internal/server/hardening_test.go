@@ -161,10 +161,10 @@ func TestLogoutRetiresEveryCookie(t *testing.T) {
 	}
 }
 
-func TestAForwardedProtoIsBelievedOnlyFromADeclaredProxyHere(t *testing.T) {
-	const local = "127.0.0.1:50000"
+func TestAForwardedProtoIsBelievedOnlyFromADeclaredProxy(t *testing.T) {
 	header := map[string]string{"X-Forwarded-Proto": "https"}
-	secure := func(opts Options, remote string) bool {
+	// secure signs in and then signs out, and reports the Secure flag of each cookie set.
+	secure := func(opts Options, remote string) (login, logout bool) {
 		s, _, _ := build(t, opts)
 		h := map[string]string{}
 		for k, v := range header {
@@ -175,16 +175,26 @@ func TestAForwardedProtoIsBelievedOnlyFromADeclaredProxyHere(t *testing.T) {
 		if len(cs) != 1 {
 			t.Fatalf("login = %d %s", rec.Code, rec.Body)
 		}
-		return cs[0].Secure
+		login, h["Cookie"] = cs[0].Secure, cs[0].Name+"="+cs[0].Value
+		if rec = (call{method: http.MethodPost, path: "/api/logout", header: h, remote: remote}).do(s); rec.Code != http.StatusOK {
+			t.Fatalf("logout = %d %s", rec.Code, rec.Body)
+		}
+		if cs = rec.Result().Cookies(); len(cs) != 1 {
+			t.Fatalf("logout cookies = %d", len(cs))
+		}
+		return login, cs[0].Secure
 	}
-	if !secure(Options{Token: token, ProxyHeader: "X-Forwarded-For"}, local) {
-		t.Error("a declared proxy here saying https: the cookie is not Secure")
+	// A proxy is not always next door: in a container it connects from the bridge's
+	// address, behind a proxy on another host from that network's.
+	for _, remote := range []string{"127.0.0.1:50000", "192.168.215.1:40000", "198.51.100.7:40000"} {
+		if login, logout := secure(Options{Token: token, ProxyHeader: "X-Forwarded-For"}, remote); !login || !logout {
+			t.Errorf("a declared proxy connecting from %s says https: cookies Secure = %t, %t", remote, login, logout)
+		}
 	}
-	if secure(Options{Token: token, ProxyHeader: "X-Forwarded-For"}, "198.51.100.7:40000") {
-		t.Error("a stranger saying https: the cookie is Secure")
-	}
-	if secure(Options{Token: token}, local) {
-		t.Error("no proxy declared: a forwarded proto from here made the cookie Secure")
+	for _, remote := range []string{"127.0.0.1:50000", "198.51.100.7:40000"} {
+		if login, logout := secure(Options{Token: token}, remote); login || logout {
+			t.Errorf("no proxy declared: a forwarded proto from %s made the cookies Secure = %t, %t", remote, login, logout)
+		}
 	}
 }
 

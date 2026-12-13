@@ -1,6 +1,8 @@
 package kit
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"math"
 	"os"
@@ -220,6 +222,97 @@ func TestSnapshotTrustsAFingerprintOnceTheStoreIsStill(t *testing.T) {
 	os.WriteFile(path, []byte("eleven"), 0o644)
 	if got := load(); got != "eleven" || reads != 5 {
 		t.Errorf("a store that grew: %q after %d reads", got, reads)
+	}
+}
+
+// A database read through Snapshot.Load is read through ReadDB, and a read-only open of
+// an idle WAL database writes beside it: an empty write-ahead log, and the log's index,
+// whose mtime the open rewrites. Neither holds a commit, so neither stands in the
+// fingerprint, and a store nothing wrote to is read once, however often it is loaded;
+// each read's own open moves nothing. A write is seen all the same: a commit puts a
+// frame in the log, and the checkpoint that moves the frame into the database rewrites
+// the database and empties the log.
+func TestSnapshotOfAWALDatabaseSurvivesItsOwnReads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	open := func() *sql.DB {
+		t.Helper()
+		db, err := sql.Open("sqlite", FileURI(path)+"?_pragma=busy_timeout(2000)&_pragma=journal_mode(WAL)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.SetMaxOpenConns(1)
+		return db
+	}
+	// The database is left the way a CLI leaves it: written, then closed clean — no log
+	// beside it, and no index
+	db := open()
+	if _, err := db.Exec("CREATE TABLE t (v text)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO t VALUES ('one')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Now = func() time.Time { return info.ModTime().Add(time.Hour) } // every fingerprint stands
+	t.Cleanup(func() { Now = time.Now })
+
+	reads := 0
+	var s Snapshot[int]
+	load := func() int {
+		t.Helper()
+		got, err := s.Load(path, func() (int, error) {
+			reads++
+			n := 0
+			err := ReadDB(context.Background(), path, func(db *sql.DB) error {
+				return db.QueryRow("SELECT count(*) FROM t").Scan(&n)
+			})
+			return n, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	// Idle, and loaded again and again: the first open's own log and index are no write
+	if got := load(); got != 1 || reads != 1 {
+		t.Fatalf("first load = %d after %d reads", got, reads)
+	}
+	for range 3 {
+		if got := load(); got != 1 || reads != 1 {
+			t.Fatalf("an idle store was read again: %d after %d reads", got, reads)
+		}
+	}
+
+	// A commit: a frame in the log, the database itself untouched — and read again, once
+	db = open()
+	if _, err := db.Exec("INSERT INTO t VALUES ('two')"); err != nil {
+		t.Fatal(err)
+	}
+	if got := load(); got != 2 || reads != 2 {
+		t.Errorf("after a commit: %d after %d reads, want the new count from one read", got, reads)
+	}
+	if got := load(); got != 2 || reads != 2 {
+		t.Errorf("the fingerprint taken after the commit did not stand: %d after %d reads", got, reads)
+	}
+
+	// The checkpoint that moves the frame into the database: rewritten there, the log
+	// emptied — read again
+	if _, err := db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		t.Fatal(err)
+	}
+	if got := load(); got != 2 || reads != 3 {
+		t.Errorf("after a checkpoint: %d after %d reads, want one more read", got, reads)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

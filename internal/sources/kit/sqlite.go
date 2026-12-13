@@ -176,11 +176,25 @@ func HasTable(db *sql.DB, name string) bool {
 	return err == nil && n > 0
 }
 
-// StampDB fingerprints a database together with the three files SQLite keeps beside it.
-// A write lands in the write-ahead log first: the database's own mtime stays put while
-// its content changes, so watching the one file would call a changed database unchanged.
+// StampDB fingerprints a database together with the two files beside it that can hold a
+// write: a write-ahead log that holds a frame, and a rollback journal. A write lands in
+// the log first: the database's own mtime stays put while its content changes, so
+// watching the one file would call a changed database unchanged.
+//
+// The log's index (-shm) and an empty log are left out, though a stat of them is there
+// to take. The index is the WAL's shared memory, which holds no committed data and is
+// rebuilt — its mtime rewritten — by the first connection to open the database, a
+// read-only one included; an empty log holds no frame, and opening an idle database
+// makes one. Both are made by the very reads this fingerprint stands for: counting
+// them would break it every time the database was read, on every source that reads
+// through here. A write is still seen: a new commit puts a frame in the log, and a
+// checkpoint puts back what it copied, in the database or, truncating, in the log.
 func StampDB(path string) (string, time.Time) {
-	return Stamp(path, path+"-wal", path+"-shm", path+"-journal")
+	wal := path + "-wal"
+	if info, err := os.Stat(wal); err != nil || info.Size() == 0 {
+		wal = "" // an empty log is no log: it holds no frame, as none at all
+	}
+	return Stamp(path, wal, path+"-journal")
 }
 
 // Snapshot remembers one answer read from a database at a fingerprint of it, so a store

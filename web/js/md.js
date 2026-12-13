@@ -1,15 +1,37 @@
 // A deliberately small Markdown: fences, inline code, bold and italic, headings as bold
 // lines, lists, and http(s) links — built as nodes, never as markup. Anything else stays
-// the plain text it was, line breaks and all.
+// the plain text it was, line breaks and all. What it is given is anyone's text — a tool's
+// output, a transcript — so every pattern here runs in one pass over a line: nothing
+// doubles back over what another part of the pattern matched, or a long enough line holds
+// the page still while it does.
 
 import { h, copyButton } from './dom.js';
+
+const WS = /\s/;
+
+// A heading is matched from the front and trimmed from the tail, one pass each: the old
+// lazy `(.+?)\s*#*\s*$` folded back over what it had matched, and `# a` followed by a few
+// thousand spaces held the page for over a minute. The closing `#` run a heading may end
+// with comes off with the space around it, from the end.
+const headingText = (line) => {
+  const m = line.match(/^[ \t]{0,3}#{1,6}[ \t]+([^\n]*)$/);
+  if (!m) return null;
+  const text = m[1];
+  let end = text.length;
+  while (end > 0 && WS.test(text[end - 1])) end--;
+  while (end > 0 && text[end - 1] === '#') end--;
+  while (end > 0 && WS.test(text[end - 1])) end--;
+  return text.slice(0, end);
+};
 
 const INLINE = new RegExp([
   /(`+)([^`\n][^\n]*?)\1(?!`)/.source, // 1, 2: code
   /\*\*(?=\S)([^\n]+?)\*\*|__(?=\S)([^\n]+?)__/.source, // 3, 4: bold
   /(?<![\p{L}\p{N}*\\])\*(?=[^\s*])([^*\n]+?)\*(?![\p{L}\p{N}*])/.source, // 5: italic
   /(?<![\p{L}\p{N}_\\])_(?=[^\s_])([^_\n]+?)_(?![\p{L}\p{N}_])/.source, // 6: italic
-  /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/.source, // 7, 8: link
+  // The text of a link holds no `[`: a long run of them unclosed is a second scan for
+  // every one, and the link that answers is the innermost of them
+  /\[([^\[\]\n]+)\]\((https?:\/\/[^\s)]+)\)/.source, // 7, 8: link
   /(https?:\/\/[^\s<>"'`]+)/.source, // 9: a bare address
 ].join('|'), 'gu');
 
@@ -74,14 +96,17 @@ export function md(text) {
       }
       continue;
     }
-    const head = line.match(/^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/);
-    if (head) {
+    const head = headingText(line);
+    if (head !== null) {
       flush();
       list = null;
-      out.push(h('p', { class: 'md-h' }, inline(head[1])));
+      out.push(h('p', { class: 'md-h' }, inline(head)));
       continue;
     }
-    const item = line.match(/^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/);
+    // The item's text is `[^\n]` and not `.`: a line separator is one and not the other,
+    // and `.` failing at it sent the white space before the text back to be retried as
+    // many times as there was of it
+    const item = line.match(/^(\s*)([-*+]|\d{1,9}[.)])\s+([^\n]*)$/);
     if (item) {
       flush();
       const ordered = /\d/.test(item[2]);

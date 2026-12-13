@@ -551,6 +551,91 @@ func TestForkInheritsItsParentsRows(t *testing.T) {
 	}
 }
 
+// The SKILL.md pi writes in place of /skill:review, wrapped the way its own reader
+// unwraps it
+func skillText() string {
+	return "<skill name=\"review\" location=\"/w/.pi/skills/review/SKILL.md\">\n" +
+		"References are relative to /w/.pi/skills/review.\n\n" +
+		"Review the change against the house rules.\n</skill>"
+}
+
+// TestASkillInvocationIsNotTheSkill: what reaches the transcript for "/skill:review check
+// the diff in auth.go" is the whole SKILL.md wrapped, the person's words after it — one
+// message. The ask is theirs; the skill's text is what pi put in the user's seat, after
+// it, or it is the title, the ask and everything.
+func TestASkillInvocationIsNotTheSkill(t *testing.T) {
+	root := t.TempDir()
+	sourcetest.Write(t, filepath.Join(root, "proj", "2026-09-13T13-04-12-594Z_aaaa.jsonl"),
+		header("pi-skill", "/w"),
+		msgRow("m1", "2026-10-06T18:40:00.002Z", M{"role": "user", "timestamp": ms(0),
+			"content": text(skillText() + "\n\ncheck the diff in auth.go")}),
+		msgRow("m2", "2026-10-06T18:40:05.100Z", M{"role": "assistant", "timestamp": ms(2 * time.Second), "content": text("reviewing")}),
+	)
+	s := sourcetest.One(t, Spec.Open(root))
+	sourcetest.NothingUnread(t, s)
+	ask := "/skill:review check the diff in auth.go"
+	if s.Stats.Turns != 1 || s.Session.Title != ask {
+		t.Fatalf("%d turns, title %q", s.Stats.Turns, s.Session.Title)
+	}
+	turn := s.Turn(t, 1)
+	if got := sourcetest.Kinds(turn); got != "prompt context reply" {
+		t.Fatalf("items = %s", got)
+	}
+	if turn.Ask != ask {
+		t.Errorf("ask = %q", turn.Ask)
+	}
+	// The wrapped block, whole, as the context the CLI put in — after the ask, in its turn
+	skill := turn.Items[1]
+	if !strings.HasPrefix(skill.Text, "<skill name=\"review\"") || !strings.HasSuffix(skill.Text, "</skill>") ||
+		!strings.Contains(skill.Text, "Review the change against the house rules.") {
+		t.Errorf("the skill's text = %.80q", skill.Text)
+	}
+}
+
+// TestASkillInvocationAlone: /skill:review, nothing after it, is still something a person
+// did: a turn opens on it, titled by it, and the skill's text is its context.
+func TestASkillInvocationAlone(t *testing.T) {
+	root := t.TempDir()
+	sourcetest.Write(t, filepath.Join(root, "proj", "2026-09-13T13-04-12-594Z_aaaa.jsonl"),
+		header("pi-skill-alone", "/w"),
+		msgRow("m1", "2026-10-06T18:40:00.002Z", M{"role": "user", "timestamp": ms(0), "content": text(skillText())}),
+		msgRow("m2", "2026-10-06T18:40:05.100Z", M{"role": "assistant", "timestamp": ms(2 * time.Second), "content": text("reviewing")}),
+	)
+	s := sourcetest.One(t, Spec.Open(root))
+	sourcetest.NothingUnread(t, s)
+	if s.Stats.Turns != 1 || s.Session.Title != "/skill:review" {
+		t.Fatalf("%d turns, title %q: a turn of it, and a title that says what was run", s.Stats.Turns, s.Session.Title)
+	}
+	turn := s.Turn(t, 1)
+	if turn.Ask != "/skill:review" || sourcetest.Kinds(turn) != "prompt context reply" {
+		t.Errorf("ask = %q, items = %s", turn.Ask, sourcetest.Kinds(turn))
+	}
+}
+
+// TestASkillInvocationKeepsItsAttachment: a picture pasted with a skill command belongs
+// to what the person asked, not to the skill's text.
+func TestASkillInvocationKeepsItsAttachment(t *testing.T) {
+	root := t.TempDir()
+	sourcetest.Write(t, filepath.Join(root, "proj", "2026-09-13T13-04-12-594Z_aaaa.jsonl"),
+		header("pi-skill-file", "/w"),
+		msgRow("m1", "2026-10-06T18:40:00.002Z", M{"role": "user", "timestamp": ms(0),
+			"content": []M{{"type": "text", "text": skillText() + "\n\nwhat is in this shot?"},
+				{"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="}}}),
+	)
+	s := sourcetest.One(t, Spec.Open(root))
+	sourcetest.NothingUnread(t, s)
+	turn := s.Turn(t, 1)
+	if !strings.HasPrefix(turn.Ask, "/skill:review what is in this shot?\n[image") {
+		t.Fatalf("ask = %q", turn.Ask)
+	}
+	if len(turn.Items) != 2 || len(turn.Items[0].Attachments) != 1 {
+		t.Fatalf("items = %s, attachments %d", sourcetest.Kinds(turn), len(turn.Items[0].Attachments))
+	}
+	if text := turn.Items[1].Text; !strings.HasPrefix(text, "<skill name=\"review\"") {
+		t.Errorf("the skill's text = %.60q", text)
+	}
+}
+
 func TestLocate(t *testing.T) {
 	home := "/home/u"
 	cases := []struct {

@@ -9,8 +9,9 @@
 // array — and around them pi keeps what it needs to rebuild its state: model and
 // thinking-level changes, labels, extension state, the prompt and tool loadout as system
 // messages. What is read here is the two sides' messages, the tools' results, what an
-// extension or the person's own shell put in front of the model, and the entries that
-// mark an event: a compaction, a branch left behind.
+// extension or the person's own shell put in front of the model, the SKILL.md a /skill:
+// command expands into beside what was asked with it, and the entries that mark an
+// event: a compaction, a branch left behind.
 //
 // Entries form a tree (id / parentId): going back to an earlier point with /tree starts
 // another branch in the same file. They are read in the order they were written, every
@@ -26,6 +27,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -60,7 +62,7 @@ var Spec = sources.Spec{
 	Resume: "pi --session",
 	// Set by its bash tool (docs/environment-variables.md): the id in <time>_<id>.jsonl
 	SessionVars: []string{"PI_SESSION_ID"},
-	Reads:       4, // 4: usage counters read as numbers that need not be whole int64s
+	Reads:       5, // 5: a skill block is separated from what was asked with it
 	Store:       "~/.pi/agent/sessions/<project>/<time>_<id>.jsonl",
 }
 
@@ -311,6 +313,20 @@ func (s *Source) Read(ctx context.Context, ref sources.Ref, w *transcript.Writer
 			switch m.Role {
 			case "user":
 				text, files := filesOf(m.Content, w.Unread)
+				if ask, skill, ok := skillInvocation(text); ok {
+					// The person typed /skill:<name> and pi answered by writing the whole
+					// SKILL.md in front of what they typed, one message. The ask is theirs
+					// alone, and the skill's text is what the CLI put in — written before
+					// the ask it would fall in the turn before, or in none
+					var blocks []transcript.Block
+					blocks = append(blocks, transcript.TextOf(ask))
+					for _, f := range files {
+						blocks = append(blocks, transcript.AttachmentOf(f))
+					}
+					add(transcript.Message{Role: transcript.User, At: at, Blocks: blocks})
+					injected(at, skill)
+					return true
+				}
 				var blocks []transcript.Block
 				if text != "" {
 					blocks = append(blocks, transcript.TextOf(text))
@@ -614,6 +630,34 @@ func nested(n *nestedCalls, unread func(kind string)) []transcript.Block {
 		out = append(out, transcript.ResultOf(c.ID, c.Name, c.Error, outcome))
 	}
 	return out
+}
+
+// skillBlock is the shape of what pi writes in place of /skill:<name>: the whole
+// SKILL.md — its name, the file it was read from, its body — wrapped, and, where the
+// person typed something after the command, their words after it. pi's own reader takes
+// the two apart by exactly this shape (Pi 1.10.0 core/agent-session.js, parseSkillBlock),
+// and so does this.
+var skillBlock = regexp.MustCompile(`^<skill name="([^"]+)" location="([^"]+)">\n([\s\S]*?)\n</skill>(?:\n\n([\s\S]+))?$`)
+
+// skillInvocation is what the person asked, and what pi put in the user's seat beside it,
+// for a message that is a skill's expansion: "/skill:review check the diff" as the ask —
+// the words they typed — and the wrapped SKILL.md as what came with it. false for a
+// message that is no expansion: whatever else begins like this is a message to be read.
+func skillInvocation(text string) (ask, skill string, ok bool) {
+	m := skillBlock.FindStringSubmatch(text)
+	if m == nil {
+		return "", "", false
+	}
+	ask = "/skill:" + m[1]
+	if args := strings.TrimSpace(m[4]); args != "" {
+		ask += " " + args
+	}
+	// The block runs to the terminator the shape matched: the body may speak of the
+	// shape itself, and the person's words come after it
+	if end := strings.Index(text, "\n</skill>"); end >= 0 {
+		skill = text[:end+len("\n</skill>")]
+	}
+	return ask, skill, true
 }
 
 // shellText renders a command the person ran as pi hands it to the model.

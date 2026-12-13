@@ -33,6 +33,14 @@ func StripControls(s string) string {
 			i += escapeLen(s[i:])
 		case c < utf8.RuneSelf && isControl(rune(c)):
 			i++
+		case c == 0xc2 && i+1 < len(s) && s[i+1] >= 0x80 && s[i+1] < 0xa0:
+			// A C1 control, U+0080–U+009F, in its UTF-8 encoding. Several terminals
+			// act on these as the 8-bit forms of the sequences the 7-bit ones start
+			// with ESC: U+009B as CSI, U+0090/U+0098/U+009D/U+009E/U+009F as the
+			// string sequences, so an 8-bit OSC 52 drives a clipboard like a 7-bit
+			// one. What the control at s[i+1] begins runs as long as its 7-bit
+			// counterpart does; a lone one is two bytes.
+			i += 2 + c1Len(s[i+2:], rune(s[i+1]))
 		default:
 			_, size := utf8.DecodeRuneInString(s[i:])
 			out = append(out, s[i:i+size]...)
@@ -44,9 +52,45 @@ func StripControls(s string) string {
 
 // isControl reports whether a rune is a control character worth removing. Tab and newline
 // stay: they are layout inside the text. Carriage return goes, because on a terminal it
-// rewrites the line already printed.
+// rewrites the line already printed. The C1 range goes too: no language writes anything
+// there, and what a terminal makes of it is said above.
 func isControl(r rune) bool {
-	return (r < 0x20 && r != '\t' && r != '\n') || r == 0x7f
+	return (r < 0x20 && r != '\t' && r != '\n') || r == 0x7f || r >= 0x80 && r < 0xa0
+}
+
+// c1Len is the length of what follows the C1 control that s begins with — the two bytes
+// of the control itself are the caller's — and is 0 for one that begins no sequence.
+//
+//	U+009B                 CSI, as long as its 7-bit one: parameters, then a final byte
+//	U+0090 98 9D 9E 9F     a string sequence, run to BEL or to ST, in either width
+//	anything else          a lone control: nothing belongs to it
+//
+// Like escapeLen, an unterminated sequence takes the rest of the string.
+func c1Len(s string, r rune) int {
+	switch r {
+	case 0x9b:
+		for i := 0; i < len(s); i++ {
+			if b := s[i]; b >= 0x40 && b <= 0x7e {
+				return i + 1
+			}
+		}
+		return len(s)
+	case 0x90, 0x98, 0x9d, 0x9e, 0x9f:
+		for i := 0; i < len(s); i++ {
+			if s[i] == 0x07 {
+				return i + 1
+			}
+			if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
+				return i + 2
+			}
+			if s[i] == 0xc2 && i+1 < len(s) && s[i+1] == 0x9c {
+				return i + 2
+			}
+		}
+		return len(s)
+	default:
+		return 0
+	}
 }
 
 // escapeLen is the length of the escape sequence starting at s[0], which is ESC.
@@ -56,7 +100,9 @@ func isControl(r rune) bool {
 // text that was never part of one.
 //
 //	[                 CSI: parameters and intermediates, then one final byte in @..~
-//	] P X ^ _         a string sequence, run to BEL or to ST (ESC backslash)
+//	] P X ^ _         a string sequence, run to BEL or to ST (ESC backslash), 8-bit
+//	                  ST as well — several terminals end a 7-bit string sequence
+//	                  with U+009C, and not reading it eats what was written after
 //	0x20..0x2f        nF: more intermediates, then one final byte in 0..~  (ESC ( B)
 //	0x30..0x7e        a complete two-byte escape (ESC M, ESC 7, ESC c, ...)
 //	anything else     not a sequence at all: the ESC alone is dropped
@@ -81,6 +127,9 @@ func escapeLen(s string) int {
 				return i + 1
 			}
 			if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
+				return i + 2
+			}
+			if s[i] == 0xc2 && i+1 < len(s) && s[i+1] == 0x9c {
 				return i + 2
 			}
 		}

@@ -25,6 +25,17 @@ func TestStripControls(t *testing.T) {
 		"\x1b7saved":                "saved",
 		"中文\x1b[0m字":                "中文字",
 		"keep é中\U0001F600 intact":  "keep é中\U0001F600 intact",
+		// The same sequences in their 8-bit forms: U+009D is an OSC, U+009B a CSI, and
+		// several terminals act on both, so an 8-bit OSC 52 writes a clipboard too
+		"a\u009d52;c;ZXZpbA==\u009cb": "ab",
+		"\u009b31mred\u009b0m":        "red",
+		"ok \u009d52;c;ZXZpbA==\u009c and \u009b31mred\u009b0m and \x1b]52;c;ZXZpbA==\x07end": "ok  and red and end",
+		// A 7-bit string sequence may be ended by an 8-bit ST; one that is not read
+		// takes everything written after it for the sequence
+		"a\x1b]0;title\u009cb": "ab",
+		"\u0090;1q\u009cx":     "x",   // an 8-bit DCS, ended by its 8-bit ST
+		"\u009b31":             "",    // cut short, it takes what is left, as a 7-bit one does
+		"x\u0085y\u0093z":      "xyz", // lone C1 controls: no language writes anything here
 	} {
 		if got := StripControls(in); got != want {
 			t.Errorf("StripControls(%q) = %q, want %q", in, got, want)

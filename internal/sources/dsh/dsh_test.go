@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -956,6 +957,114 @@ func TestHowATurnEnds(t *testing.T) {
 				t.Errorf("live = %+v", live)
 			}
 		})
+	}
+}
+
+// compactedRows is a session the harness compacted: the first turn answered, then a
+// standalone compaction (its lock held by no turn) ran between the turns — the cycle's
+// rows in the shapes the persistence catalog gives, with the replacement user/message
+// among them — and a second turn asked and was answered after it.
+func compactedRows() []M {
+	summary := []M{{"type": "text", "text": "The deploy script builds an image and pushes it; the registry is us-east-1."}}
+	return append(completedRows(),
+		ev("compaction/start", 21, 20*time.Second, M{"compactionId": "comp-1", "sourceCommandId": "cmd-1", "turn": nil}),
+		ev("compaction/summary", 22, 24*time.Second, M{"compactionId": "comp-1",
+			"summary": summary, "shadowedRange": M{"start": 5, "end": 20}, "shadowedSeqs": []int{5, 6, 7},
+			"shadowedTokenCount": 4711, "provider": "deepseek-official", "model": "deepseek-flash",
+			"usage": M{"inputTokens": 1895, "outputTokens": 561, "cacheReadTokens": 8704, "totalTokens": 11160}}),
+		// The summary the model reads from here on: the surface replacement, no row of the
+		// transcript
+		M{"type": "user/message", "seq": 23, "time": ms(24 * time.Second), "surfaceOp": M{"op": "replace", "startSeq": 5, "endSeq": 20},
+			"data": M{"id": "u-rewrite", "role": "user", "source": M{"kind": "user"}, "content": summary}},
+		ev("compaction/end", 24, 25*time.Second, M{"compactionId": "comp-1", "turn": nil}),
+		ev("turn/start", 25, 30*time.Second, M{"turn": 2}),
+		ev("step/start", 26, 30*time.Second, M{"turn": 2, "step": 1}),
+		userRow("u2", 30*time.Second, text("and what does it push?")),
+		M{"type": "assistant/message", "seq": 28, "time": ms(31 * time.Second), "surfaceOp": "append", "data": M{
+			"message": M{"id": "a2", "role": "assistant", "source": M{"kind": "model", "provider": "deepseek-official", "model": "deepseek-flash"},
+				"content": text("An image of the service.")},
+			"usage": M{"inputTokens": 2100, "outputTokens": 9}}},
+		ev("step/end", 29, 32*time.Second, M{"turn": 2, "step": 1}),
+		ev("turn/end", 30, 32*time.Second, M{"turn": 2, "reason": M{"kind": "completed"}}),
+	)
+}
+
+// TestACompactionAsTheHarnessRecordsIt: the cycle's rows are all known, and what they
+// say is what happened — the context was compacted, where the summarize call said it,
+// and the call itself is a model call with the usage its row reports, however few words
+// it said in the conversation. A standalone compaction runs between the turns, and its
+// work is the end of the turn before: that turn ended when the compacting was over.
+func TestACompactionAsTheHarnessRecordsIt(t *testing.T) {
+	s := readRows(t, compactedRows())
+	sourcetest.NothingUnread(t, s)
+	sourcetest.Invariants(t, s)
+	if s.Stats.Turns != 2 || prompts(s) != 2 {
+		t.Fatalf("%d turns, %d prompts: the summary the model reads opens none", s.Stats.Turns, prompts(s))
+	}
+	first := s.Turn(t, 1)
+	// The compaction is the turn's last item: the summarize call said nothing, and counts
+	// without drawing
+	if got := sourcetest.Kinds(first); got != "prompt context reply event event" {
+		t.Fatalf("turn 1 = %s", got)
+	}
+	compacted := start.Add(24 * time.Second)
+	if it := first.Items[4]; it.Event != model.EventCompaction || !strings.Contains(it.Text, "The deploy script builds an image") {
+		t.Errorf("the compaction = %+v", it)
+	}
+	// The summarize call: only the model and what it spent
+	if len(first.Calls) != 2 || first.Calls[1].Usage == nil || *first.Calls[1].Usage != (model.Usage{Input: 1895, Output: 561, CacheRead: 8704}) || first.Calls[1].Model != "deepseek-flash" {
+		t.Fatalf("calls = %+v", first.Calls)
+	}
+	if !first.EndedAt.Equal(compacted) {
+		t.Errorf("turn 1 ended %s, want when the compacting was over", first.EndedAt)
+	}
+	if want := (model.Usage{Input: 1895 + 900 + 2100, Output: 561 + 40 + 9, CacheRead: 8704}); s.Stats.Usage != want || s.Stats.Calls != 3 {
+		t.Errorf("usage = %+v in %d calls, want %+v in 3", s.Stats.Usage, s.Stats.Calls, want)
+	}
+	// The second turn reads as it would have: the summary is context the model reads, and
+	// the person asked on
+	second := s.Turn(t, 2)
+	if second.Ask != "and what does it push?" || second.Answer != "An image of the service." {
+		t.Errorf("turn 2: ask %q answer %q", second.Ask, second.Answer)
+	}
+	if live := s.Session.Live; live == nil || live.State != model.LiveIdle {
+		t.Errorf("live = %+v", live)
+	}
+}
+
+// TestACompactionWrittenAgainIsCountedOnce: the harness can write a summary twice, and
+// its usage with it; the second is the first, and costs nothing again.
+func TestACompactionWrittenAgainIsCountedOnce(t *testing.T) {
+	rows := compactedRows()
+	// The cycle's own summary row, written again late in the file: the same compactionId
+	rows = slices.Insert(rows, len(rows),
+		ev("compaction/summary", 31, 40*time.Second, rows[22]["data"].(M)))
+	s := readRows(t, rows)
+	sourcetest.NothingUnread(t, s)
+	if want := (model.Usage{Input: 1895 + 900 + 2100, Output: 561 + 40 + 9, CacheRead: 8704}); s.Stats.Usage != want || s.Stats.Calls != 3 {
+		t.Errorf("usage = %+v in %d calls, want the summary counted once: %+v in 3", s.Stats.Usage, s.Stats.Calls, want)
+	}
+}
+
+// TestAFailedCompaction: an attempt that came to no summary says so at its end, an error
+// event, and cost nothing — there is no usage, for no call was answered.
+func TestAFailedCompaction(t *testing.T) {
+	rows := append(completedRows(),
+		ev("compaction/start", 21, 20*time.Second, M{"compactionId": "comp-x", "turn": nil}),
+		ev("compaction/end", 22, 21*time.Second, M{"compactionId": "comp-x", "turn": nil,
+			"error": "the provider refused the request"}),
+	)
+	s := readRows(t, rows)
+	sourcetest.NothingUnread(t, s)
+	sourcetest.Invariants(t, s)
+	if got := events(s, "error"); len(got) != 1 || got[0].Text != "the provider refused the request" {
+		t.Fatalf("errors = %+v", got)
+	}
+	if got := events(s, model.EventCompaction); len(got) != 0 {
+		t.Errorf("compactions = %+v: nothing was compacted", got)
+	}
+	if s.Stats.Calls != 1 { // the turn's own reply, no summarize call
+		t.Errorf("%d calls", s.Stats.Calls)
 	}
 }
 

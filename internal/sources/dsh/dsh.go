@@ -21,6 +21,11 @@
 //   - `assistant/attempt` is a call to the model that came to no message, and `turn/end`
 //     says how a turn ended: a call or a turn that failed is an `error` event, and a turn
 //     stopped before it was done is interrupted.
+//   - `compaction/summary` is the model call that summarized the conversation when its
+//     context was compacted: an `event` holds what it came to, and the call itself is an
+//     assistant message of its own, with the usage its row reports. `compaction/start`
+//     and `compaction/prune` are the rest of that cycle's bookkeeping, and `compaction/end`
+//     releases it — an attempt that failed says so as an `error` event there.
 //   - `turn/start` and `turn/end` bound every turn, so a turn without its end is in flight.
 //
 // The rest of the harness's rows say nothing a reader of the transcript was shown — the
@@ -69,7 +74,7 @@ var Spec = sources.Spec{
 	Open:    func(location string) sources.Source { return &Source{root: location} },
 	Movable: true,
 	Resume:  "", // the harness has no by-id resume: its own Web UI owns resume
-	Reads:   3,
+	Reads:   4,  // 4: the compaction rows are read
 	Store:   "~/.dsh/sessions/<project>/<session>/session.v<N>.jsonl[.zstd]",
 }
 
@@ -279,7 +284,7 @@ func (s *Source) Read(ctx context.Context, ref sources.Ref, w *transcript.Writer
 	looked := map[string]bool{} // ids of messages whose content was looked at, added or not
 	jobs := map[string]ended{}  // by call id
 	title, titled := "", false  // the harness's own title; one a model wrote outranks the stopgap
-	h := &harness{w: w, begun: map[string]time.Time{}}
+	h := &harness{w: w, begun: map[string]time.Time{}, summarized: map[string]bool{}}
 	n := 0
 	// kit.Lines walks a .zstd transcript's chain of frames in order, hands over every line
 	// that was completed, and ends without an error where the half-written last frame
@@ -367,6 +372,14 @@ func (s *Source) Read(ctx context.Context, ref sources.Ref, w *transcript.Writer
 			return true
 		case "assistant/attempt":
 			h.attempted(r.Data, at)
+			return true
+		case "compaction/summary":
+			h.compacted(r.Data, at)
+			return true
+		case "compaction/start", "compaction/prune":
+			return true // the compaction's lock, and a prune the model made no call for
+		case "compaction/end":
+			h.compactionEnded(r.Data, at)
 			return true
 		case "agent/inbox/spliced":
 			// A prompt taken from the harness's inbox into the conversation, or taken out of
@@ -492,9 +505,10 @@ var settingOf = func() map[string]int {
 type harness struct {
 	w *transcript.Writer
 
-	marked bool                 // a turn's bounds were written: so is the end of every turn
-	onward bool                 // a row other than the header and the settings was read
-	begun  map[string]time.Time // the steps begun and not yet ended, by turn and step
+	marked     bool                 // a turn's bounds were written: so is the end of every turn
+	onward     bool                 // a row other than the header and the settings was read
+	begun      map[string]time.Time // the steps begun and not yet ended, by turn and step
+	summarized map[string]bool      // the compaction summaries drawn, by compactionId
 
 	set, drawn [len(settings)]string // the settings as they stand, and as an event last said them
 	setAt      time.Time             // when the run of settings not yet drawn was written
@@ -668,6 +682,49 @@ func (h *harness) attempted(raw json.RawMessage, at time.Time) {
 	h.w.Add(transcript.Message{Role: transcript.System, At: at, Blocks: []transcript.Block{transcript.EventOf(eventError, text)}})
 }
 
+// compacted reads a compaction/summary: the conversation's context was compacted here,
+// and this row is what the summarize call came to, with what the call itself spent
+// beside it. The summary the model reads afterwards is the user/message with surfaceOp
+// replace that follows, which is no row anyone was shown; what a reader of the
+// transcript was shown is that the context was compacted, and what the call made of it —
+// an event — and that the call cost what its row reports — an assistant message with
+// only the model that wrote the summary and its usage, as pi and the rest read such a
+// call that said nothing in the conversation.
+func (h *harness) compacted(raw json.RawMessage, at time.Time) {
+	var c struct {
+		CompactionID string          `json:"compactionId"`
+		Model        string          `json:"model"`
+		Summary      json.RawMessage `json:"summary"`
+		Usage        map[string]any  `json:"usage"`
+	}
+	if !decode(raw, &c) {
+		return
+	}
+	if c.CompactionID != "" {
+		if h.summarized[c.CompactionID] {
+			return // the same summary written again is the one drawn already
+		}
+		h.summarized[c.CompactionID] = true
+	}
+	text := kit.First(strings.TrimSpace(resultText(c.Summary, h.w.Unread)), "Context compacted")
+	h.w.Add(transcript.Message{Role: transcript.System, At: at, Blocks: []transcript.Block{transcript.EventOf(model.EventCompaction, text)}})
+	if u := usageOf(c.Usage); !u.IsZero() {
+		h.w.Add(transcript.Message{Role: transcript.Assistant, At: at, Model: c.Model, Usage: &u})
+	}
+}
+
+// compactionEnded reads a compaction/end: the lock released. One that succeeded says
+// nothing — its summary went where it was drawn — and one that failed says so, an error
+// event where its attempt came to nothing.
+func (h *harness) compactionEnded(raw json.RawMessage, at time.Time) {
+	var e struct {
+		Error string `json:"error"`
+	}
+	if decode(raw, &e) && strings.TrimSpace(e.Error) != "" {
+		h.w.Add(transcript.Message{Role: transcript.System, At: at, Blocks: []transcript.Block{transcript.EventOf(eventError, strings.TrimSpace(e.Error))}})
+	}
+}
+
 // turnEnded reads a turn/end: the turn is over, and the next move is the person's. A turn
 // that failed is an error event — unless the turn's last failed attempt said the same,
 // which the harness writes again here — and, like the error of every CLI but Gemini CLI,
@@ -805,9 +862,9 @@ func arguments(raw json.RawMessage) any {
 	return raw
 }
 
-// resultText is a tool result's output: the text of its blocks, one per line. A block of
-// any type gives the text it holds; one that holds none and is no text block at all — an
-// image, say — is passed over, and unread is told.
+// resultText is the text of a content's blocks — a tool result's output, a compaction
+// summary — one per line. A block of any type gives the text it holds; one that holds
+// none and is no text block at all — an image, say — is passed over, and unread is told.
 func resultText(raw json.RawMessage, unread func(kind string)) string {
 	var texts []string
 	for _, p := range parts(raw) {

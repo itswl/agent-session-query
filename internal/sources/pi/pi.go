@@ -10,8 +10,8 @@
 // thinking-level changes, labels, extension state, the prompt and tool loadout as system
 // messages. What is read here is the two sides' messages, the tools' results, what an
 // extension or the person's own shell put in front of the model, the SKILL.md a /skill:
-// command expands into beside what was asked with it, and the entries that mark an
-// event: a compaction, a branch left behind.
+// command and the file an @file argument expand into beside what was asked with them, and
+// the entries that mark an event: a compaction, a branch left behind.
 //
 // Entries form a tree (id / parentId): going back to an earlier point with /tree starts
 // another branch in the same file. They are read in the order they were written, every
@@ -62,7 +62,7 @@ var Spec = sources.Spec{
 	Resume: "pi --session",
 	// Set by its bash tool (docs/environment-variables.md): the id in <time>_<id>.jsonl
 	SessionVars: []string{"PI_SESSION_ID"},
-	Reads:       5, // 5: a skill block is separated from what was asked with it
+	Reads:       6, // 6: an @file's block is separated from what was asked with it, as 5: a skill's
 	Store:       "~/.pi/agent/sessions/<project>/<time>_<id>.jsonl",
 }
 
@@ -313,19 +313,23 @@ func (s *Source) Read(ctx context.Context, ref sources.Ref, w *transcript.Writer
 			switch m.Role {
 			case "user":
 				text, files := filesOf(m.Content, w.Unread)
+				// What pi put in the user's seat beside the ask, as the person's message
+				// stood: the files its @file arguments expanded into, then the SKILL.md a
+				// /skill: command expanded into. The ask is the person's alone
+				var beside []string
+				if expanded, paths, rest, ok := fileExpansion(text); ok {
+					beside, text = append(beside, expanded), rest
+					if strings.TrimSpace(rest) == "" {
+						// The files are all the person gave as the prompt — "@notes.txt",
+						// nothing after it — which pi took as the prompt itself. The wrap
+						// alone reads as context and opens no turn, so the ask names them
+						text = "@" + strings.Join(paths, " @")
+					}
+				}
 				if ask, skill, ok := skillInvocation(text); ok {
 					// The person typed /skill:<name> and pi answered by writing the whole
-					// SKILL.md in front of what they typed, one message. The ask is theirs
-					// alone, and the skill's text is what the CLI put in — written before
-					// the ask it would fall in the turn before, or in none
-					var blocks []transcript.Block
-					blocks = append(blocks, transcript.TextOf(ask))
-					for _, f := range files {
-						blocks = append(blocks, transcript.AttachmentOf(f))
-					}
-					add(transcript.Message{Role: transcript.User, At: at, Blocks: blocks})
-					injected(at, skill)
-					return true
+					// SKILL.md in front of what they typed, one message
+					beside, text = append(beside, skill), ask
 				}
 				var blocks []transcript.Block
 				if text != "" {
@@ -336,6 +340,11 @@ func (s *Source) Read(ctx context.Context, ref sources.Ref, w *transcript.Writer
 				}
 				if len(blocks) > 0 {
 					add(transcript.Message{Role: transcript.User, At: at, Blocks: blocks})
+				}
+				// What the CLI put in follows the ask into its turn: written before the ask
+				// it would fall in the turn before, or in none
+				for _, put := range beside {
+					injected(at, put)
 				}
 			case "assistant":
 				// One message is one response, timed from its creation to its last token:
@@ -658,6 +667,42 @@ func skillInvocation(text string) (ask, skill string, ok bool) {
 		skill = text[:end+len("\n</skill>")]
 	}
 	return ask, skill, true
+}
+
+// fileBlock is the shape of what pi writes for an @file argument on its command line: the
+// file, by its whole path, wrapped — a text file as its contents between newlines, a
+// picture as an empty wrap or as the lines pi says of it, each beginning "[Image" (Pi
+// 1.10.0 cli/file-processor.js). The contents are not escaped, so a text file ends at its
+// first line that reads </file>.
+var fileBlock = regexp.MustCompile(`^<file name="([^"\n]+)">(?:\n[\s\S]*?\n|\[Image[^<]*)?</file>\n`)
+
+// fileExpansion is what pi expanded the @file arguments of its command line into — a block
+// a file, the files' whole paths, at the head of the message — and the person's words
+// after them. false for a message that is no expansion: a wrap that does not name a whole
+// path was typed by a person (pi resolves the path before it writes it).
+func fileExpansion(text string) (expanded string, paths []string, rest string, ok bool) {
+	end := 0
+	for {
+		m := fileBlock.FindStringSubmatch(text[end:])
+		if m == nil || !wholePath(m[1]) {
+			break
+		}
+		paths = append(paths, m[1])
+		end += len(m[0])
+	}
+	if end == 0 {
+		return "", nil, "", false
+	}
+	return strings.TrimSuffix(text[:end], "\n"), paths, text[end:], true
+}
+
+// wholePath says whether name is written as a whole path, on either kind of system:
+// /work/notes.txt, C:\notes.txt, \\server\share\notes.txt.
+func wholePath(name string) bool {
+	if strings.HasPrefix(name, "/") || strings.HasPrefix(name, `\\`) {
+		return true
+	}
+	return len(name) >= 3 && name[1] == ':' && (name[2] == '\\' || name[2] == '/')
 }
 
 // shellText renders a command the person ran as pi hands it to the model.

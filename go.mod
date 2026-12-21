@@ -3,7 +3,7 @@ module github.com/itswl/agent-session-query
 go 1.26.11
 
 require (
-	github.com/klauspost/compress v1.20.5
+	github.com/klauspost/compress v1.21.0
 	modernc.org/sqlite v1.64.0
 )
 

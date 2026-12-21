@@ -636,6 +636,146 @@ func TestASkillInvocationKeepsItsAttachment(t *testing.T) {
 	}
 }
 
+// The file pi writes at the head of a message for "@notes.txt" on its command line,
+// wrapped the way it writes it (Pi 1.10.0 cli/file-processor.js)
+func fileText(name, body string) string {
+	return "<file name=\"" + name + "\">\n" + body + "\n</file>\n"
+}
+
+// TestAFileArgumentIsNotTheAsk: "pi -p @notes.txt 'What is this note about?'" reaches the
+// transcript as the whole file wrapped, then the question — one message. The ask is the
+// question; the file's text is what pi put in the user's seat, after it, or it is the
+// title and the ask.
+func TestAFileArgumentIsNotTheAsk(t *testing.T) {
+	root := t.TempDir()
+	sourcetest.Write(t, filepath.Join(root, "proj", "2026-09-13T13-04-12-594Z_aaaa.jsonl"),
+		header("pi-file", "/w"),
+		msgRow("m1", "2026-10-06T18:40:00.002Z", M{"role": "user", "timestamp": ms(0),
+			"content": text(fileText("/w/notes.txt", "Quarterly notes\n- revenue up\n- churn down") + "What is this note about?")}),
+		msgRow("m2", "2026-10-06T18:40:05.100Z", M{"role": "assistant", "timestamp": ms(2 * time.Second), "content": text("it is about the quarter")}),
+	)
+	s := sourcetest.One(t, Spec.Open(root))
+	sourcetest.NothingUnread(t, s)
+	ask := "What is this note about?"
+	if s.Stats.Turns != 1 || s.Session.Title != ask {
+		t.Fatalf("%d turns, title %q", s.Stats.Turns, s.Session.Title)
+	}
+	turn := s.Turn(t, 1)
+	if got := sourcetest.Kinds(turn); got != "prompt context reply" {
+		t.Fatalf("items = %s", got)
+	}
+	if turn.Ask != ask {
+		t.Errorf("ask = %q", turn.Ask)
+	}
+	// The wrapped file, whole, as the context the CLI put in — after the ask, in its turn
+	file := turn.Items[1]
+	if !strings.HasPrefix(file.Text, "<file name=\"/w/notes.txt\">\n") || !strings.HasSuffix(file.Text, "</file>") ||
+		!strings.Contains(file.Text, "- revenue up") {
+		t.Errorf("the file's text = %.80q", file.Text)
+	}
+}
+
+// TestAFileArgumentAlone: "pi -p @notes.txt" with nothing after it is the prompt pi took:
+// the wrap alone would read as context and open no turn, so the ask names the file and its
+// text is the context.
+func TestAFileArgumentAlone(t *testing.T) {
+	root := t.TempDir()
+	sourcetest.Write(t, filepath.Join(root, "proj", "2026-09-13T13-04-12-594Z_bbbb.jsonl"),
+		header("pi-file-alone", "/w"),
+		msgRow("m1", "2026-10-06T18:40:00.002Z", M{"role": "user", "timestamp": ms(0),
+			"content": text(fileText("/w/notes.txt", "Quarterly notes"))}),
+		msgRow("m2", "2026-10-06T18:40:05.100Z", M{"role": "assistant", "timestamp": ms(2 * time.Second), "content": text("noted")}),
+	)
+	s := sourcetest.One(t, Spec.Open(root))
+	sourcetest.NothingUnread(t, s)
+	if s.Stats.Turns != 1 || s.Session.Title != "@/w/notes.txt" {
+		t.Fatalf("%d turns, title %q: the expansion alone is the prompt", s.Stats.Turns, s.Session.Title)
+	}
+	turn := s.Turn(t, 1)
+	if turn.Ask != "@/w/notes.txt" || sourcetest.Kinds(turn) != "prompt context reply" {
+		t.Errorf("ask = %q, items = %s", turn.Ask, sourcetest.Kinds(turn))
+	}
+	if ctx := turn.Items[1].Text; !strings.HasPrefix(ctx, "<file name=\"/w/notes.txt\">") {
+		t.Errorf("context = %.60q", ctx)
+	}
+}
+
+// TestAFileArgumentKeepsItsPicture: "@shot.png 'what is in this shot?'" is an empty wrap
+// and the picture as an attachment of the ask, the question the ask.
+func TestAFileArgumentKeepsItsPicture(t *testing.T) {
+	root := t.TempDir()
+	sourcetest.Write(t, filepath.Join(root, "proj", "2026-09-13T13-04-12-594Z_cccc.jsonl"),
+		header("pi-file-picture", "/w"),
+		msgRow("m1", "2026-10-06T18:40:00.002Z", M{"role": "user", "timestamp": ms(0),
+			"content": []M{{"type": "text", "text": "<file name=\"/w/shot.png\"></file>\nwhat is in this shot?"},
+				{"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="}}}),
+	)
+	s := sourcetest.One(t, Spec.Open(root))
+	sourcetest.NothingUnread(t, s)
+	turn := s.Turn(t, 1)
+	if !strings.HasPrefix(turn.Ask, "what is in this shot?\n[image") {
+		t.Fatalf("ask = %q", turn.Ask)
+	}
+	if len(turn.Items) != 2 || len(turn.Items[0].Attachments) != 1 {
+		t.Fatalf("items = %s, attachments %d", sourcetest.Kinds(turn), len(turn.Items[0].Attachments))
+	}
+	if text := turn.Items[1].Text; text != "<file name=\"/w/shot.png\"></file>" {
+		t.Errorf("the wrap's text = %.60q", text)
+	}
+}
+
+// TestAFileArgumentBeforeASkillCommand: the file's text and the skill's text follow the
+// ask in the order pi wrote them.
+func TestAFileArgumentBeforeASkillCommand(t *testing.T) {
+	root := t.TempDir()
+	sourcetest.Write(t, filepath.Join(root, "proj", "2026-09-13T13-04-12-594Z_dddd.jsonl"),
+		header("pi-file-skill", "/w"),
+		msgRow("m1", "2026-10-06T18:40:00.002Z", M{"role": "user", "timestamp": ms(0),
+			"content": text(fileText("/w/notes.txt", "Quarterly notes") + skillText() + "\n\ncheck the diff in auth.go")}),
+	)
+	s := sourcetest.One(t, Spec.Open(root))
+	sourcetest.NothingUnread(t, s)
+	turn := s.Turn(t, 1)
+	if turn.Ask != "/skill:review check the diff in auth.go" || sourcetest.Kinds(turn) != "prompt context context" {
+		t.Fatalf("ask = %q, items = %s", turn.Ask, sourcetest.Kinds(turn))
+	}
+	if !strings.HasPrefix(turn.Items[1].Text, "<file name=\"/w/notes.txt\">") ||
+		!strings.HasPrefix(turn.Items[2].Text, "<skill name=\"review\"") {
+		t.Errorf("context = %.60q / %.60q", turn.Items[1].Text, turn.Items[2].Text)
+	}
+}
+
+func TestFileExpansion(t *testing.T) {
+	cases := []struct {
+		name, text, expanded, rest string
+		paths                      []string
+		ok                         bool
+	}{
+		{"text file", fileText("/w/a.txt", "one\ntwo") + "ask", strings.TrimSuffix(fileText("/w/a.txt", "one\ntwo"), "\n"), "ask", []string{"/w/a.txt"}, true},
+		{"two files, picture after", fileText("/w/a.txt", "one") + "<file name=\"/w/b.png\"></file>\n" + "ask",
+			fileText("/w/a.txt", "one") + "<file name=\"/w/b.png\"></file>", "ask", []string{"/w/a.txt", "/w/b.png"}, true},
+		{"picture hints on two lines", "<file name=\"/w/b.jpg\">[Image converted from image/jpeg to image/png.]\n[Image resized from 4000x3000 to 2000x1500.]</file>\nask",
+			"<file name=\"/w/b.jpg\">[Image converted from image/jpeg to image/png.]\n[Image resized from 4000x3000 to 2000x1500.]</file>", "ask", []string{"/w/b.jpg"}, true},
+		{"windows drive", fileText(`C:\work\a.txt`, "one") + "ask", strings.TrimSuffix(fileText(`C:\work\a.txt`, "one"), "\n"), "ask", []string{`C:\work\a.txt`}, true},
+		{"unc", fileText(`\\srv\share\a.txt`, "one") + "ask", strings.TrimSuffix(fileText(`\\srv\share\a.txt`, "one"), "\n"), "ask", []string{`\\srv\share\a.txt`}, true},
+		{"relative name is a person's text", fileText("a.txt", "one") + "ask", "", "", nil, false},
+		{"tilde is a person's text", fileText("~/a.txt", "one") + "ask", "", "", nil, false},
+		{"expansion alone", fileText("/w/a.txt", "one"), strings.TrimSuffix(fileText("/w/a.txt", "one"), "\n"), "", []string{"/w/a.txt"}, true},
+		{"expansion and blanks", fileText("/w/a.txt", "one") + " \n\t", strings.TrimSuffix(fileText("/w/a.txt", "one"), "\n"), " \n\t", []string{"/w/a.txt"}, true},
+		{"unclosed wrap", "<file name=\"/w/a.txt\">\none\nask", "", "", nil, false},
+		// the contents are not escaped: the file ends at its first </file> line
+		{"closing line inside the file", "<file name=\"/w/a.txt\">\none\n</file>\nrest\n</file>\nask",
+			"<file name=\"/w/a.txt\">\none\n</file>", "rest\n</file>\nask", []string{"/w/a.txt"}, true},
+		{"wrap after the words is the words", "ask " + fileText("/w/a.txt", "one"), "", "", nil, false},
+	}
+	for _, c := range cases {
+		expanded, paths, rest, ok := fileExpansion(c.text)
+		if ok != c.ok || expanded != c.expanded || rest != c.rest || !reflect.DeepEqual(paths, c.paths) {
+			t.Errorf("%s: (%q, %q, %q, %v), want (%q, %q, %q, %v)", c.name, expanded, paths, rest, ok, c.expanded, c.paths, c.rest, c.ok)
+		}
+	}
+}
+
 func TestLocate(t *testing.T) {
 	home := "/home/u"
 	cases := []struct {

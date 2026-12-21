@@ -487,6 +487,13 @@ func (s *Source) Read(ctx context.Context, ref sources.Ref, w *transcript.Writer
 			// shown as, or that the script's rows were held back. The calls themselves, and
 			// their results, are rows of their own, read as any other's
 			return true
+		case "call-started":
+			// A note the CLI writes as a call that acts on the machine begins — Bash, Edit,
+			// Write, never a read, a search or an MCP tool's (2.1.351) — just before the
+			// assistant row that holds the same call: its id, its tool and its input, once
+			// more. The call is read from its own rows, and a note whose call never reached
+			// the transcript opens nothing
+			return true
 		case "summary", "tag", "pr-link", "continued-in", "ended-by-model":
 			// What the CLI notes about the session for its own lists: the title older
 			// versions gave it, a tag, the pull request it opened, the session it went on

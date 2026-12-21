@@ -509,6 +509,77 @@ func passedOverRows() []any {
 		M{"type": "api-request-route", "provider": "anthropic", "credential": "login", "sessionId": "sess-1"},
 		M{"type": "api-request-route", "provider": "customEndpoint", "credential": "token", "sessionId": "sess-1"},
 		M{"type": "api-request-route", "provider": "unrecorded", "credential": "unrecorded", "sessionId": "sess-1"},
+		// What 2.1.351 writes beside: a note that a call which changes something has begun, ahead
+		// of the assistant row that holds the same call
+		M{"type": "call-started", "sessionId": "sess-1", "toolUseId": "t1", "name": "ToolSearch",
+			"input": M{"query": "select:Read"}, "promptUuid": "u1", "lastRowUuid": "a0"},
+	}
+}
+
+// callStartedNote is the row Claude Code 2.1.351 writes as a call that acts on the machine
+// begins: the call as the assistant row holds it — its id, its tool, its input — written
+// just before that row.
+func callStartedNote(id, name string, input M, prompt, after string) M {
+	return M{"type": "call-started", "sessionId": "sess-1", "toolUseId": id, "name": name, "input": input,
+		"promptUuid": prompt, "lastRowUuid": after, "timestamp": "2026-10-01T10:00:06.391Z"}
+}
+
+// TestACallStartedNoteIsNotACall: the note names a call the assistant row names again, and
+// the turn reads as it would without it — one call, ended as its own result says. A note
+// whose call never reached the transcript, a process ended between the two, opens nothing.
+func TestACallStartedNoteIsNotACall(t *testing.T) {
+	write := M{"type": "tool_use", "id": "toolu_1", "name": "Write", "input": M{"file_path": "/work/proj/a.go", "content": "package a"}}
+	read := func(rows ...any) sourcetest.Session {
+		root := t.TempDir()
+		sourcetest.Write(t, filepath.Join(root, "-work-proj", "sess-1.jsonl"), rows...)
+		return sourcetest.One(t, Spec.Open(root))
+	}
+	plain := read(
+		userRow("u1", "2026-10-01T10:00:00Z", "add the package"),
+		assistantRow("a1", "2026-10-01T10:00:05Z", "msg_1", M{"input_tokens": 10, "output_tokens": 3},
+			M{"type": "thinking", "thinking": "a new file"}),
+		assistantRow("a2", "2026-10-01T10:00:06Z", "msg_1", M{"input_tokens": 10, "output_tokens": 40}, write),
+		userRow("u2", "2026-10-01T10:00:09Z", []M{{"type": "tool_result", "tool_use_id": "toolu_1", "content": "File written successfully"}},
+			M{"toolUseResult": M{"durationMs": 1200}}),
+		assistantRow("a3", "2026-10-01T10:00:20Z", "msg_2", M{"input_tokens": 1, "output_tokens": 9}, M{"type": "text", "text": "Added."}),
+	)
+	noted := read(
+		userRow("u1", "2026-10-01T10:00:00Z", "add the package"),
+		assistantRow("a1", "2026-10-01T10:00:05Z", "msg_1", M{"input_tokens": 10, "output_tokens": 3},
+			M{"type": "thinking", "thinking": "a new file"}),
+		callStartedNote("toolu_1", "Write", M{"file_path": "/work/proj/a.go", "content": "package a"}, "u1", "a1"),
+		M{"type": "tools-used", "tools": []string{"Write"}, "sessionId": "sess-1"},
+		assistantRow("a2", "2026-10-01T10:00:06Z", "msg_1", M{"input_tokens": 10, "output_tokens": 40}, write),
+		userRow("u2", "2026-10-01T10:00:09Z", []M{{"type": "tool_result", "tool_use_id": "toolu_1", "content": "File written successfully"}},
+			M{"toolUseResult": M{"durationMs": 1200}}),
+		assistantRow("a3", "2026-10-01T10:00:20Z", "msg_2", M{"input_tokens": 1, "output_tokens": 9}, M{"type": "text", "text": "Added."}),
+	)
+	// The process ended between the note and the row it precedes: the turn stands as the
+	// rows before it left it, with no step the note would add
+	cut := read(
+		userRow("u1", "2026-10-01T10:00:00Z", "add the package"),
+		assistantRow("a1", "2026-10-01T10:00:05Z", "msg_1", M{"input_tokens": 10, "output_tokens": 3},
+			M{"type": "thinking", "thinking": "a new file"}),
+	)
+	lost := read(
+		userRow("u1", "2026-10-01T10:00:00Z", "add the package"),
+		assistantRow("a1", "2026-10-01T10:00:05Z", "msg_1", M{"input_tokens": 10, "output_tokens": 3},
+			M{"type": "thinking", "thinking": "a new file"}),
+		callStartedNote("toolu_1", "Write", M{"file_path": "/work/proj/a.go", "content": "package a"}, "u1", "a1"),
+	)
+	sourcetest.NothingUnread(t, plain, noted, cut, lost)
+	for _, s := range []sourcetest.Session{plain, noted} {
+		turn := s.Turn(t, 1)
+		if s.Stats.Turns != 1 || sourcetest.Kinds(turn) != "prompt thinking tool reply" {
+			t.Fatalf("%d turns, items = %s", s.Stats.Turns, sourcetest.Kinds(turn))
+		}
+		tools := sourcetest.Tools(turn)
+		if len(tools) != 1 || tools[0].Name != "Write" || tools[0].Status != model.StatusOK || tools[0].DurMs != 1200 {
+			t.Errorf("tools = %+v", tools)
+		}
+	}
+	if len(cut.Turns) != 1 || len(lost.Turns) != 1 || sourcetest.Kinds(lost.Turn(t, 1)) != sourcetest.Kinds(cut.Turn(t, 1)) {
+		t.Errorf("a note alone: cut = %d turns, lost = %d turns (%s)", len(cut.Turns), len(lost.Turns), sourcetest.Kinds(lost.Turn(t, 1)))
 	}
 }
 
